@@ -107,14 +107,16 @@ Each node starts a new `agy` conversation. Contract version 1 does not continue 
 Every invocation must explicitly include:
 
 ```text
---model gemini-3.8-flash-low --effort low --sandbox --output-format json
+--new-project --model gemini-3.8-flash-low --effort low --sandbox --output-format json --json-schema <absolute-path-to-worker-profiles/result.schema.json>
 ```
 
 Discovery nodes use `--mode plan`. Implementation nodes use `--mode accept-edits` and run with their working directory set to the job's worktree.
 
-The app must not pass `--continue`, `--conversation`, or `--dangerously-skip-permissions`. If `gemini-3.8-flash-low` cannot run, the node and job fail without substitution.
+`--new-project` is mandatory so a node cannot inherit a stale Antigravity project association from an earlier CLI run. The JSON schema is mandatory because prose-only formatting instructions are not a reliable machine boundary. The app must not pass `--continue`, `--conversation`, or `--dangerously-skip-permissions`. If `gemini-3.8-flash-low` cannot run, the node and job fail without substitution.
 
-The app loads the selected worker-profile file as data, records its SHA-256 hash, and includes its full contents in the assembled worker prompt. Profiles are not automatic project instructions.
+When `agy` returns its JSON wrapper, the app consumes `structured_output` as the worker payload and does not parse the presentation-oriented `response` string.
+
+The app loads the selected worker-profile file and `worker-profiles/result.schema.json` as data, records their SHA-256 hashes, and includes the profile's full contents in the assembled worker prompt. Profiles are not automatic project instructions.
 
 ## Permissions and worktrees
 

@@ -25,7 +25,7 @@
 
 - Every headless worker run uses `agy` with model `gemini-3.8-flash-low` and reasoning effort `low`.
 - Never silently fall back to another worker model or effort. Report unavailability as a failed job.
-- Start a fresh `agy` conversation for every workflow node. Do not use `--continue` or `--conversation`.
+- Start a fresh `agy` conversation and project association for every workflow node by passing `--new-project`. Do not use `--continue` or `--conversation`.
 - Never use `--dangerously-skip-permissions`.
 - Discovery is read-only. Implementation runs in a dedicated Git worktree created from `HEAD`, with at most one implementation worker active at a time.
 - Worker instructions live in `worker-profiles/` and are loaded explicitly by the future app. Do not load or advertise them to the queen as general instructions.
