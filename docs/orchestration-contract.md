@@ -1,0 +1,182 @@
+# Queen-Worker MVP Orchestration Contract
+
+Contract version: `1`
+
+This document specifies the bootstrap boundary between an interactive queen, the future local orchestration app, and headless `agy` workers. It is a contract for later implementation; no command or service described here exists in this milestone.
+
+## Responsibilities
+
+### Queen
+
+The queen is the interactive subscription app and model selected by the user. It turns the user's request into a work-order file, submits that file through `queenctl`, and evaluates the concise result. It neither chooses the GUI workflow nor launches `agy`.
+
+### App
+
+The app resolves the current project, loads its single active GUI workflow, persists a job, executes workflow nodes, prepares worker contexts, enforces permissions and concurrency, and normalizes results. It owns raw logs and transcripts.
+
+### Worker
+
+A worker is a fresh headless `agy` conversation for one workflow node. The app explicitly loads one profile from `worker-profiles/` and supplies the node's bounded task and relevant artifacts.
+
+## Queen CLI
+
+Run commands from within the target Git repository. `queenctl` resolves the project as the nearest containing Git root.
+
+### Submit
+
+```text
+queenctl submit <work-order.md>
+```
+
+`submit` must:
+
+1. Resolve the project and validate that the work-order path is a readable UTF-8 regular file.
+2. Validate the required Markdown structure below.
+3. Require exactly one active GUI workflow for the project.
+4. Persist a new job before starting workflow execution. Every successful submission creates a new job; retries are not implicitly deduplicated.
+5. Immediately write `queenctl: job <job-id> accepted` to stderr.
+6. Wait while the durable job continues independently of the client connection.
+7. Write exactly one result-envelope JSON object to stdout when the job reaches a terminal state.
+
+Disconnecting or interrupting `queenctl` must not cancel the job.
+
+### Resume a wait
+
+```text
+queenctl wait <job-id>
+```
+
+`wait` attaches to an existing job without creating or restarting one. It writes progress only to stderr and the same final JSON envelope to stdout.
+
+### Exit codes
+
+| Code | Meaning |
+|---:|---|
+| `0` | Workflow succeeded. |
+| `2` | Invalid invocation, project, work order, or active-workflow configuration. |
+| `3` | The local app is unreachable. |
+| `4` | Workflow failed, including exact worker-model unavailability. |
+| `5` | Workflow stopped because user action or approval is required. |
+
+Diagnostic and progress output belongs on stderr. Stdout is reserved for the final JSON envelope so another agent can parse it safely.
+
+## Work-order format
+
+The file is Markdown and must contain these level-two headings exactly once, in this order, with non-empty content beneath each heading:
+
+```markdown
+## Objective
+
+State the bounded outcome.
+
+## Acceptance Criteria
+
+- State observable conditions for success.
+
+## Constraints
+
+- State authority, safety, compatibility, and scope limits.
+
+## Context / Artifacts
+
+- List relevant paths, prior decisions, and evidence. Use `None` when there are no supplied artifacts.
+```
+
+Additional level-three headings are allowed within a required section. Additional level-two headings are rejected in contract version 1 to keep parsing deterministic.
+
+Malformed example—rejected because two required sections are absent:
+
+```markdown
+## Objective
+
+Find the authentication entry point.
+
+## Constraints
+
+Read only.
+```
+
+## Job lifecycle
+
+Terminal statuses are `succeeded`, `failed`, `needs_user_action`, and `cancelled`. The app assigns a stable job ID before execution and records the workflow version, profile bytes/hash, exact model and effort, timestamps, commands, permissions, worktree, artifacts, and terminal reason.
+
+Each node starts a new `agy` conversation. Contract version 1 does not continue conversations between nodes or jobs.
+
+## Worker invocation invariants
+
+Every invocation must explicitly include:
+
+```text
+--model gemini-3.8-flash-low --effort low --sandbox --output-format json
+```
+
+Discovery nodes use `--mode plan`. Implementation nodes use `--mode accept-edits` and run with their working directory set to the job's worktree.
+
+The app must not pass `--continue`, `--conversation`, or `--dangerously-skip-permissions`. If `gemini-3.8-flash-low` cannot run, the node and job fail without substitution.
+
+The app loads the selected worker-profile file as data, records its SHA-256 hash, and includes its full contents in the assembled worker prompt. Profiles are not automatic project instructions.
+
+## Permissions and worktrees
+
+- Discovery has read-only repository access and cannot install dependencies or alter files.
+- Implementation receives write access only inside a dedicated Git worktree created from the project's current `HEAD`.
+- Uncommitted changes in the user's main working tree are not copied into the implementation worktree. The result must warn when such changes existed at job creation.
+- The app permits multiple read-only nodes but holds a global per-project lock allowing only one implementation worker.
+- A successful implementation remains in its worktree. Nothing commits, merges, rebases, or deletes it automatically.
+- Only an explicit user action in the GUI may accept implementation changes in the MVP.
+- A headless permission request that cannot be satisfied safely terminates as `needs_user_action` rather than weakening permissions.
+
+## Result envelope
+
+The app returns this versioned shape. Paths are absolute local paths or project-relative paths identified by their field documentation in the future implementation.
+
+```json
+{
+  "schema_version": 1,
+  "job_id": "01J...",
+  "status": "succeeded",
+  "workflow": {
+    "id": "workflow-id",
+    "name": "Active workflow name",
+    "version": 1
+  },
+  "worker_runs": [
+    {
+      "role": "discovery",
+      "model": "gemini-3.8-flash-low",
+      "effort": "low",
+      "profile_version": 1,
+      "profile_sha256": "hex-encoded-sha256",
+      "session_id": "fresh-session-id",
+      "status": "succeeded"
+    }
+  ],
+  "summary": "Concise outcome for the queen.",
+  "evidence": [
+    {
+      "path": "src/example.ts",
+      "line": 42,
+      "claim": "What this evidence establishes"
+    }
+  ],
+  "artifacts": ["absolute-or-project-relative-path"],
+  "changed_files": [],
+  "validation": [
+    {
+      "command": "test command",
+      "status": "passed",
+      "summary": "Concise result"
+    }
+  ],
+  "warnings": [],
+  "unresolved_questions": [],
+  "worktree": null,
+  "error": null
+}
+```
+
+`worktree` is `null` for read-only workflows. For implementation it is an object containing the worktree path, source `HEAD`, branch name, diff artifact, and acceptance state. `error` is `null` on success and otherwise contains a stable code plus a concise message. Raw worker transcripts and unrestricted command output are never embedded; the envelope references stored artifacts instead.
+
+## Deferred capabilities
+
+Contract version 1 excludes queen model selection, queen-selected workflows, automatic routing, worker-session continuation, queen-authorized acceptance, automatic merging, and automatic worker-model fallback.
