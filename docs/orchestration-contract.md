@@ -2,7 +2,13 @@
 
 Contract version: `1`
 
-This document specifies the bootstrap boundary between an interactive queen, the future local orchestration app, and headless `agy` workers. It is a contract for later implementation; no command or service described here exists in this milestone.
+This document specifies the boundary between an interactive queen, the local orchestration app, and headless `agy` workers. The discovery-only vertical slice implements the service, CLI, durable jobs, one checked-in active workflow, and the `agy` discovery adapter. The GUI and implementation workflow remain deferred.
+
+## Development usage
+
+The current service is started manually with `npm run service`. During development, run `npm run queenctl -- submit <work-order.md>` or `npm run queenctl -- wait <job-id>`. The active workflow is the target repository's `.queenctl/workflow.json`; contract version 1 accepts exactly one active workflow containing one `agy` discovery node.
+
+Runtime state, job records, authentication token, and artifacts are stored outside the project under `$QUEENCTL_STATE_DIR` or the platform state directory. The service listens only on loopback and `queenctl` authenticates with the private token created in that state directory.
 
 ## Responsibilities
 

@@ -1,0 +1,13 @@
+{
+  "id": "discovery-v1",
+  "name": "Discovery v1",
+  "version": 1,
+  "active": true,
+  "nodes": [
+    {
+      "id": "discover",
+      "type": "agy",
+      "profile": "discovery"
+    }
+  ]
+}
