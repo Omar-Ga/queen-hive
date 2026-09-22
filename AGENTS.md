@@ -4,6 +4,7 @@
 
 - Read `coding-agent-orchestration-concept.md` before making product or architecture decisions.
 - Treat `docs/orchestration-contract.md` as the authoritative bootstrap contract.
+- Read `ROADMAP.md` for completed milestones, the ordered backlog, and open decisions before choosing the next task.
 - This repository contains a discovery-only executable vertical slice: a local Node service with a lightweight browser GUI, `queenctl`, one active discovery workflow, and the `agy` adapter. The implementation workflow and workflow editor do not exist yet; never claim or imply that they do.
 
 ## The queen
