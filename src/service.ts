@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -14,6 +14,7 @@ import {
   resolveProjectRoot,
   sha256,
   stateDir,
+  validateWorkOrder,
   type TerminalStatus,
   type Workflow,
 } from './core.ts';
@@ -28,10 +29,15 @@ const connectionPath = join(directory, 'connection.json');
 const token = existsSync(tokenPath) ? readFileSync(tokenPath, 'utf8').trim() : randomBytes(32).toString('hex');
 if (!existsSync(tokenPath)) writeFileSync(tokenPath, `${token}\n`, { mode: 0o600 });
 chmodSync(tokenPath, 0o600);
+const browserBootstrap = randomBytes(32).toString('hex');
+const browserSession = randomBytes(32).toString('hex');
+let browserBootstrapAvailable = true;
+const launchProjectRoot = resolveProjectRoot(process.cwd());
 
 const root = packageRoot();
 const discoveryProfilePath = join(root, 'worker-profiles', 'discovery.md');
 const resultSchemaPath = join(root, 'worker-profiles', 'result.schema.json');
+const publicRoot = join(root, 'public');
 
 type JobRow = {
   id: string;
@@ -50,6 +56,40 @@ function send(response: ServerResponse, status: number, value: unknown): void {
     'content-length': Buffer.byteLength(body),
   });
   response.end(body);
+}
+
+function sendText(response: ServerResponse, status: number, body: string, contentType = 'text/plain; charset=utf-8'): void {
+  response.writeHead(status, {
+    'content-type': contentType,
+    'content-length': Buffer.byteLength(body),
+    'x-content-type-options': 'nosniff',
+    'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    'referrer-policy': 'no-referrer',
+  });
+  response.end(body);
+}
+
+function safeEqual(left: string, right: string): boolean {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function cookieValue(request: IncomingMessage, name: string): string | undefined {
+  for (const part of (request.headers.cookie || '').split(';')) {
+    const [key, ...value] = part.trim().split('=');
+    if (key === name) return value.join('=');
+  }
+}
+
+function authKind(request: IncomingMessage): 'bearer' | 'browser' | null {
+  if (request.headers.authorization === `Bearer ${token}`) return 'bearer';
+  const session = cookieValue(request, 'queenctl_session');
+  return session && safeEqual(session, browserSession) ? 'browser' : null;
+}
+
+function sendPublic(response: ServerResponse, filename: string, contentType: string): void {
+  sendText(response, 200, readFileSync(join(publicRoot, filename), 'utf8'), contentType);
 }
 
 async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
@@ -247,9 +287,53 @@ for (const stale of database.prepare("SELECT * FROM jobs WHERE status IN ('queue
 
 const server = createServer(async (request, response) => {
   try {
-    if (request.headers.authorization !== `Bearer ${token}`) return send(response, 401, { error: 'unauthorized' });
     const url = new URL(request.url || '/', 'http://localhost');
+    if (request.method === 'GET' && url.pathname === '/' && url.searchParams.has('setup')) {
+      if (!browserBootstrapAvailable || !safeEqual(url.searchParams.get('setup') || '', browserBootstrap)) {
+        return sendText(response, 401, 'Invalid or expired GUI link.');
+      }
+      browserBootstrapAvailable = false;
+      response.writeHead(303, {
+        location: '/',
+        'set-cookie': `queenctl_session=${browserSession}; HttpOnly; SameSite=Strict; Path=/`,
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+      });
+      return response.end();
+    }
+
+    const authentication = authKind(request);
+    if (!authentication) return send(response, 401, { error: 'unauthorized; open the GUI URL printed when the service starts' });
+
+    if (authentication === 'browser' && request.method !== 'GET') {
+      const expectedOrigin = `http://${request.headers.host}`;
+      if (request.headers.origin !== expectedOrigin) return send(response, 403, { error: 'invalid request origin' });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/') return sendPublic(response, 'index.html', 'text/html; charset=utf-8');
+    if (request.method === 'GET' && url.pathname === '/app.css') return sendPublic(response, 'app.css', 'text/css; charset=utf-8');
+    if (request.method === 'GET' && url.pathname === '/app.js') return sendPublic(response, 'app.js', 'text/javascript; charset=utf-8');
     if (request.method === 'GET' && url.pathname === '/v1/health') return send(response, 200, { status: 'ok' });
+    if (request.method === 'GET' && url.pathname === '/v1/gui/context') {
+      return send(response, 200, { project_root: launchProjectRoot, workflow: loadWorkflow(launchProjectRoot) });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/v1/gui/jobs') {
+      if (authentication !== 'browser') return send(response, 403, { error: 'GUI session required' });
+      const body = await readJson(request);
+      if (typeof body.work_order !== 'string') return send(response, 400, { error: 'work_order must be a string' });
+      validateWorkOrder(body.work_order);
+      const workflow = loadWorkflow(launchProjectRoot);
+      const id = randomUUID();
+      const now = new Date().toISOString();
+      database.prepare(`
+        INSERT INTO jobs (id, project_root, work_order_path, work_order_text, workflow_json, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)
+      `).run(id, launchProjectRoot, 'gui://work-order', body.work_order, JSON.stringify(workflow), now, now);
+      send(response, 202, { job_id: id });
+      queueMicrotask(() => void runJob(id).catch((error) => failUnexpectedly(id, error)));
+      return;
+    }
 
     if (request.method === 'POST' && url.pathname === '/v1/jobs') {
       const body = await readJson(request);
@@ -287,8 +371,11 @@ const port = Number(process.env.QUEENCTL_PORT ?? 47123);
 server.listen(port, '127.0.0.1', () => {
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('service did not bind a TCP port');
-  writeFileSync(connectionPath, `${JSON.stringify({ url: `http://127.0.0.1:${address.port}`, pid: process.pid })}\n`, { mode: 0o600 });
+  const serviceUrl = `http://127.0.0.1:${address.port}`;
+  const guiUrl = `${serviceUrl}/?setup=${browserBootstrap}`;
+  writeFileSync(connectionPath, `${JSON.stringify({ url: serviceUrl, gui_url: guiUrl, pid: process.pid })}\n`, { mode: 0o600 });
   process.stderr.write(`queenctl service listening on 127.0.0.1:${address.port}\n`);
+  process.stderr.write(`queenctl GUI: ${guiUrl}\n`);
 });
 
 function shutdown(): void {

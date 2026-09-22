@@ -250,6 +250,8 @@ The user should be able to:
 
 The visual interface may use drag-and-drop composition, but the underlying configuration should remain structured and portable.
 
+The current discovery MVP begins with a deliberately smaller browser interface served by the local orchestration service. It shows one checked-in active workflow, accepts the four-section discovery work order, and presents durable job status and concise evidence. Workflow composition, implementation review, agent/model configuration, and desktop packaging remain later product work.
+
 ### 12. LLM-Friendly Control Surface
 
 The platform should be operable by an AI assistant as well as through its graphical interface.

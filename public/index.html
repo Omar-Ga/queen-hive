@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Queen–Worker Discovery</title>
+    <link rel="stylesheet" href="/app.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Local orchestration</p>
+        <h1>Queen–Worker Discovery</h1>
+      </div>
+      <div class="health" aria-live="polite">
+        <span class="health-dot" aria-hidden="true"></span>
+        <span id="health-label">Connecting…</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="card context" aria-labelledby="workflow-title">
+        <div>
+          <p class="eyebrow">Active project</p>
+          <p id="project-root" class="path">Loading…</p>
+        </div>
+        <div>
+          <p class="eyebrow">Active workflow</p>
+          <h2 id="workflow-title">Loading…</h2>
+          <p id="workflow-detail" class="muted"></p>
+        </div>
+        <p class="scope-note">This MVP runs one read-only discovery worker. It cannot edit, merge, route, or select models.</p>
+      </section>
+
+      <section class="card" aria-labelledby="order-title">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">New job</p>
+            <h2 id="order-title">Discovery work order</h2>
+          </div>
+          <p class="muted">Be specific. The worker sees only this order and its discovery profile.</p>
+        </div>
+
+        <form id="work-order-form">
+          <label for="objective">Objective</label>
+          <textarea id="objective" rows="4" required placeholder="State one bounded outcome."></textarea>
+
+          <label for="acceptance">Acceptance Criteria</label>
+          <textarea id="acceptance" rows="5" required placeholder="List observable conditions for success."></textarea>
+
+          <label for="constraints">Constraints</label>
+          <textarea id="constraints" rows="4" required placeholder="State scope, authority, safety, and compatibility limits.">- Read only. Do not modify files or install dependencies.</textarea>
+
+          <label for="context">Context / Artifacts</label>
+          <textarea id="context" rows="4" required placeholder="List relevant paths and prior decisions, or write None.">- None</textarea>
+
+          <div class="form-actions">
+            <p id="form-message" class="message" role="status" aria-live="polite"></p>
+            <button id="submit-button" type="submit">Start discovery</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="job-card" class="card hidden" aria-labelledby="job-title" aria-live="polite">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Current job</p>
+            <h2 id="job-title">Discovery result</h2>
+          </div>
+          <span id="job-status" class="status">Queued</span>
+        </div>
+        <p id="job-id" class="path"></p>
+        <div id="result"></div>
+      </section>
+    </main>
+
+    <footer>Runs on loopback. Worker transcripts and raw logs remain app-side.</footer>
+  </body>
+</html>

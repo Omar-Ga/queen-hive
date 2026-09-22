@@ -145,6 +145,49 @@ console.log(JSON.stringify({
   assert.equal(waited.status, 0, waited.stderr);
   assert.deepEqual(JSON.parse(waited.stdout), result);
   assert.ok(result.artifacts.every((path: string) => path.startsWith(state)));
+
+  const connection = JSON.parse(readFileSync(join(state, 'connection.json'), 'utf8')) as { url: string; gui_url: string };
+  const unauthorized = await fetch(connection.url);
+  assert.equal(unauthorized.status, 401);
+
+  const setup = await fetch(connection.gui_url, { redirect: 'manual' });
+  assert.equal(setup.status, 303);
+  assert.equal(setup.headers.get('location'), '/');
+  const cookie = setup.headers.get('set-cookie')?.split(';', 1)[0];
+  assert.match(cookie || '', /^queenctl_session=/);
+  assert.equal((await fetch(connection.gui_url, { redirect: 'manual' })).status, 401, 'GUI bootstrap link is one-time');
+
+  const page = await fetch(connection.url, { headers: { cookie: cookie || '' } });
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /Queen.Worker Discovery/);
+  const contextResponse = await fetch(`${connection.url}/v1/gui/context`, { headers: { cookie: cookie || '' } });
+  assert.equal(contextResponse.status, 200);
+  const context = await contextResponse.json();
+  assert.equal(context.workflow.id, 'discovery-v1');
+  assert.equal(context.workflow.nodes.length, 1);
+
+  const malformedGuiSubmission = await fetch(`${connection.url}/v1/gui/jobs`, {
+    method: 'POST',
+    headers: { cookie: cookie || '', 'content-type': 'application/json', origin: connection.url },
+    body: JSON.stringify({ work_order: '## Objective\n\nIncomplete' }),
+  });
+  assert.equal(malformedGuiSubmission.status, 400);
+
+  const guiSubmission = await fetch(`${connection.url}/v1/gui/jobs`, {
+    method: 'POST',
+    headers: { cookie: cookie || '', 'content-type': 'application/json', origin: connection.url },
+    body: JSON.stringify({ work_order: validWorkOrder }),
+  });
+  assert.equal(guiSubmission.status, 202);
+  const guiJob = await guiSubmission.json() as { job_id: string };
+  let guiResult: any;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const response = await fetch(`${connection.url}/v1/jobs/${guiJob.job_id}`, { headers: { cookie: cookie || '' } });
+    guiResult = await response.json();
+    if (guiResult.status === 'succeeded') break;
+    await delay(25);
+  }
+  assert.equal(guiResult.status, 'succeeded');
 });
 
 test('live agy discovery remains opt-in and synthetic', { skip: process.env.QUEENCTL_LIVE_AGY !== '1' }, async () => {

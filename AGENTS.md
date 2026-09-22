@@ -4,7 +4,7 @@
 
 - Read `coding-agent-orchestration-concept.md` before making product or architecture decisions.
 - Treat `docs/orchestration-contract.md` as the authoritative bootstrap contract.
-- This repository contains a discovery-only executable vertical slice: a local Node service, `queenctl`, one active discovery workflow, and the `agy` adapter. The GUI and implementation workflow do not exist yet; never claim or imply that they do.
+- This repository contains a discovery-only executable vertical slice: a local Node service with a lightweight browser GUI, `queenctl`, one active discovery workflow, and the `agy` adapter. The implementation workflow and workflow editor do not exist yet; never claim or imply that they do.
 
 ## The queen
 
@@ -34,6 +34,7 @@
 
 - Use the repo-local `delegate-discovery` skill when the user asks the queen to delegate a read-only repository investigation through the app.
 - Start the local service with `npm run service`.
+- Open the one-time GUI URL printed by the service. The GUI targets the Git project from which the service was launched.
 - Submit from a target repository with `queenctl submit <work-order.md>` after linking the package, or use `npm run queenctl -- submit <work-order.md>` from this repository during development.
 - Run dependency-free tests with `npm test`. The live `agy` test is opt-in through `npm run test:live` because it consumes external model quota.
 

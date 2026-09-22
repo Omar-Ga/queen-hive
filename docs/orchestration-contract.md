@@ -2,13 +2,15 @@
 
 Contract version: `1`
 
-This document specifies the boundary between an interactive queen, the local orchestration app, and headless `agy` workers. The discovery-only vertical slice implements the service, CLI, durable jobs, one checked-in active workflow, and the `agy` discovery adapter. The GUI and implementation workflow remain deferred.
+This document specifies the boundary between an interactive queen, the local orchestration app, and headless `agy` workers. The discovery-only vertical slice implements the service, a lightweight browser GUI, CLI, durable jobs, one checked-in active workflow, and the `agy` discovery adapter. The implementation workflow and workflow editor remain deferred.
 
 ## Development usage
 
-The current service is started manually with `npm run service`. During development, run `npm run queenctl -- submit <work-order.md>` or `npm run queenctl -- wait <job-id>`. The active workflow is the target repository's `.queenctl/workflow.json`; contract version 1 accepts exactly one active workflow containing one `agy` discovery node.
+The current service is started manually with `npm run service`. It prints a one-time loopback GUI URL for the Git project from which it was launched. During development, run `npm run queenctl -- submit <work-order.md>` or `npm run queenctl -- wait <job-id>`. The active workflow is the target repository's `.queenctl/workflow.json`; contract version 1 accepts exactly one active workflow containing one `agy` discovery node.
 
 Runtime state, job records, authentication token, and artifacts are stored outside the project under `$QUEENCTL_STATE_DIR` or the platform state directory. The service listens only on loopback and `queenctl` authenticates with the private token created in that state directory.
+
+The browser GUI exchanges its one-time startup URL for an HttpOnly, same-site session cookie; it does not receive the CLI bearer token. State-changing browser requests must originate from the service's own loopback origin. The GUI displays service health and the checked-in active workflow, creates a work order from the four required sections, submits it through the same durable job runner, and polls the persisted job for its concise result. Raw logs remain artifact references rather than browser content.
 
 ## Responsibilities
 
@@ -65,6 +67,12 @@ queenctl wait <job-id>
 | `5` | Workflow stopped because user action or approval is required. |
 
 Diagnostic and progress output belongs on stderr. Stdout is reserved for the final JSON envelope so another agent can parse it safely.
+
+## Browser GUI
+
+The GUI is a human-facing control surface for the same discovery-only job path. It targets the service launch project and does not let the browser select a workflow, worker, model, or permission level. Its work-order form produces the exact Markdown structure below and is validated by the service before a job is persisted. The GUI may show queued and running states, then the terminal result envelope's summary, evidence, validation, warnings, unresolved questions, artifacts, and error.
+
+Refreshing or disconnecting the browser does not cancel a persisted job. The GUI remembers its last submitted job ID in browser-local storage and reattaches on reload; any known job ID can also be recovered through `queenctl wait <job-id>`.
 
 ## Work-order format
 
@@ -187,4 +195,4 @@ The app returns this versioned shape. Paths are absolute local paths or project-
 
 ## Deferred capabilities
 
-Contract version 1 excludes queen model selection, queen-selected workflows, automatic routing, worker-session continuation, queen-authorized acceptance, automatic merging, and automatic worker-model fallback.
+Contract version 1 excludes queen model selection, workflow editing or queen-selected workflows, automatic routing, worker-session continuation, queen-authorized acceptance, automatic merging, desktop packaging, and automatic worker-model fallback.
