@@ -10,7 +10,7 @@
 
 - The queen is the interactive subscription app the user is operating. ChatGPT is the first test queen; Antigravity is planned later.
 - The user chooses the queen product and model in that app's UI. This repository must not select, pin, or recommend a queen model as a runtime invariant.
-- The queen reasons with the user, produces a structured work order, submits it through the future `queenctl` interface, and judges the returned evidence.
+- The queen reasons with the user, produces a structured work order, submits it through `queenctl`, and judges the returned evidence.
 - The queen must not invoke `agy` directly. It must not substitute native subagents for workers managed by the orchestration app.
 - A work order must contain the headings `Objective`, `Acceptance Criteria`, `Constraints`, and `Context / Artifacts` defined by the orchestration contract.
 
@@ -32,6 +32,7 @@
 
 ## Current development commands
 
+- Use the repo-local `delegate-discovery` skill when the user asks the queen to delegate a read-only repository investigation through the app.
 - Start the local service with `npm run service`.
 - Submit from a target repository with `queenctl submit <work-order.md>` after linking the package, or use `npm run queenctl -- submit <work-order.md>` from this repository during development.
 - Run dependency-free tests with `npm test`. The live `agy` test is opt-in through `npm run test:live` because it consumes external model quota.
