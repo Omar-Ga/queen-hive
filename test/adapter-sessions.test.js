@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { runAdapterWorker } from '../src/adapters/registry.js';
+
+const result = { status: 'completed', result: 'Verified.', handoff: 'Ready.' };
+const ids = {
+  codex: (id) => ({ type: 'thread.started', thread_id: id }),
+  agy: (id) => ({ event: 'start', conversation_id: id }),
+  opencode: (id) => ({ type: 'step-start', sessionID: id }),
+};
+const finals = {
+  codex: { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(result) } },
+  agy: { event: 'result', result: { result: { status: 'SUCCESS', structured_output: result } } },
+  opencode: { type: 'text', part: { type: 'text', text: JSON.stringify(result), time: { end: 1 } } },
+};
+
+async function fixture(t, type, events, extra = '', tail = '') {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'queen-session-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const command = path.join(root, 'fake.mjs');
+  await writeFile(command, `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('1.18.33'); process.exit(0); }
+${extra}
+if (args[0] === 'export') process.exit(1);
+writeFileSync(${JSON.stringify(path.join(root, 'args.json'))}, JSON.stringify(args));
+for await (const chunk of process.stdin) {}
+for (const event of ${JSON.stringify(events)}) console.log(JSON.stringify(event));
+${tail}
+`, { mode: 0o755 });
+  const sessions = [], usage = [];
+  return {
+    sessions, usage,
+    args: async () => JSON.parse(await readFile(path.join(root, 'args.json'), 'utf8')),
+    run: (options = {}) => runAdapterWorker(type, {
+      command, cwd: root, model: type === 'opencode' ? 'test/model' : 'model',
+      prompt: 'Do the work.', schemaPath: '/dev/null', timeoutMs: 2000, timeoutLabel: '2s',
+      onSession: (value) => sessions.push(value), onUsage: (value) => usage.push(value),
+      ...options,
+    }),
+  };
+}
+
+for (const type of Object.keys(ids)) {
+  const prose = 'Finished reviewing.\n```json\n{"status":"completed"}\n```';
+  const proseFinal = type === 'agy'
+    ? { event: 'result', result: { result: { status: 'SUCCESS', response: prose } } }
+    : type === 'codex' ? { type: 'item.completed', item: { type: 'agent_message', text: prose } }
+    : { type: 'text', part: { type: 'text', text: prose, time: { end: 1 } } };
+  test(`${type} uses CLI completion with ordinary final prose and no assistant schema`, async (t) => {
+    const fx = await fixture(t, type, [ids[type]('session-one'), proseFinal]);
+    const report = { status: 'completed', result: 'Canonical CLI report.', handoff: 'Ready.', loop: { decision: 'complete', evidence: 'Verified.' } };
+    assert.deepEqual(await fx.run({ getRecordedResult: () => report }), report);
+    const args = await fx.args();
+    assert.ok(!args.includes('--json-schema') && !args.includes('--output-schema'));
+    await assert.rejects(fx.run(), /JSON|contract|status/);
+  });
+
+  test(`${type} native failures and session mismatch override staged completion`, async (t) => {
+    const getRecordedResult = () => result;
+    const nativeError = type === 'agy'
+      ? { event: 'result', result: { result: { status: 'ERROR' } } }
+      : { type: 'error', error: 'Provider failed.' };
+    const failed = await fixture(t, type, [ids[type]('session-one'), proseFinal, nativeError]);
+    await assert.rejects(failed.run({ getRecordedResult }), /ERROR|reported an error/);
+    const nonzero = await fixture(t, type, [ids[type]('session-one'), proseFinal], '', 'process.exit(19);');
+    await assert.rejects(nonzero.run({ getRecordedResult }), /code 19/);
+    const mismatch = await fixture(t, type, [ids[type]('wrong-session'), proseFinal]);
+    await assert.rejects(mismatch.run({ getRecordedResult, resumeSessionId: 'session-one' }), (error) => error.code === 'session_mismatch');
+    const timeout = await fixture(t, type, [ids[type]('session-one'), proseFinal], '', 'await new Promise((resolve) => setTimeout(resolve, 60000));');
+    await assert.rejects(timeout.run({ getRecordedResult, timeoutMs: 150 }), /time limit/);
+  });
+
+  test(`${type} blocked and conflicting structured decisions remain failures`, async (t) => {
+    const report = { ...result, loop: { decision: 'complete', evidence: 'CLI evidence.' } };
+    const workerFinal = (candidate) => type === 'agy'
+      ? { event: 'result', result: { result: { status: 'SUCCESS', structured_output: candidate } } }
+      : type === 'codex' ? { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(candidate) } }
+      : { type: 'text', part: { type: 'text', text: JSON.stringify(candidate), time: { end: 1 } } };
+    const blocked = await fixture(t, type, [ids[type]('session-one'), workerFinal({ ...result, status: 'blocked' })]);
+    assert.equal((await blocked.run({ getRecordedResult: () => report })).status, 'blocked');
+    const conflicting = await fixture(t, type, [ids[type]('session-one'), workerFinal({ ...result, loop: { decision: 'repeat', feedback: 'Repair.' } })]);
+    await assert.rejects(conflicting.run({ getRecordedResult: () => report }), /conflicting/);
+    const duplicate = await fixture(t, type, [ids[type]('session-one'), workerFinal({ ...result, loop: { decision: 'complete', evidence: 'Shorter final prose.' } })]);
+    assert.deepEqual(await duplicate.run({ getRecordedResult: () => report }), report);
+  });
+
+  test(`${type} reports native identity without usage and resumes the exact session`, async (t) => {
+    const fx = await fixture(t, type, [ids[type]('session-one'), finals[type]]);
+    await fx.run({ resumeSessionId: 'session-one', ...(type === 'agy' ? { effort: 'high' } : {}) });
+    assert.deepEqual(fx.sessions, [{ sessionId: 'session-one' }]);
+    assert.equal(fx.usage.length, 0);
+    const args = await fx.args();
+    if (type === 'codex') {
+      assert.ok(args.includes('resume'));
+      assert.ok(args.indexOf('--sandbox') < args.indexOf('resume'));
+      assert.deepEqual(args.slice(-2), ['session-one', '-']);
+      assert.ok(args.includes('--output-schema'));
+    } else {
+      assert.equal(args[args.indexOf(type === 'agy' ? '--conversation' : '--session') + 1], 'session-one');
+    }
+    assert.ok(!args.includes('--last') && !args.includes('--continue') && !args.includes('--fork'));
+    if (type === 'agy') {
+      assert.ok(!args.includes('--new-project'));
+      assert.equal(args[args.indexOf('--effort') + 1], 'high');
+    }
+  });
+
+  test(`${type} rejects missing or replaced resume identities without fallback`, async (t) => {
+    for (const events of [[finals[type]], [ids[type]('other-session'), finals[type]], [ids[type]('session-one'), ids[type]('other-session'), finals[type]]]) {
+      const fx = await fixture(t, type, events);
+      await assert.rejects(fx.run({ resumeSessionId: 'session-one' }), (error) => ['session_unavailable', 'session_mismatch'].includes(error.code));
+      assert.ok(fx.sessions.every(({ sessionId }) => sessionId === 'session-one'));
+    }
+  });
+}
+
+test('AGY fresh calls preserve unspecified effort and report invocation usage', async (t) => {
+  const counters = { input_tokens: 10, output_tokens: 3, thinking_tokens: 2, cache_read_tokens: 4, cache_write_tokens: 1 };
+  const fx = await fixture(t, 'agy', [ids.agy('agy-one'), { event: 'step_update', step_update: { id: 'step-one', usage: counters } }, { ...finals.agy, usage: counters }]);
+  await fx.run();
+  const args = await fx.args();
+  assert.ok(args.includes('--new-project'));
+  assert.ok(!args.includes('--effort'));
+  assert.equal(fx.usage[0].accounting_scope, 'execution');
+  assert.equal(fx.usage[0].input_tokens, 14);
+  assert.equal(fx.usage[0].output_tokens, 5);
+  assert.equal(fx.usage[0].cache_write_tokens, 1);
+});
+
+test('Codex keeps session snapshots separate from current invocation usage', async (t) => {
+  const fx = await fixture(t, 'codex', [ids.codex('codex-one'),
+    { type: 'token_count', total_token_usage: { input_tokens: 100, output_tokens: 30 } },
+    finals.codex, { type: 'turn.completed', usage: { input_tokens: 12, output_tokens: 4 } },
+  ]);
+  await fx.run({ resumeSessionId: 'codex-one' });
+  assert.equal(fx.usage.find((value) => value.accounting_scope === 'session').input_tokens, 100);
+  assert.equal(fx.usage.find((value) => value.accounting_scope === 'execution').input_tokens, 12);
+});
+
+test('OpenCode resumed exports bill only new assistant messages', async (t) => {
+  const extra = `if (args[0] === 'export') {
+    const counter = new URL('./export-count', import.meta.url);
+    let count = 0; try { count = Number(readFileSync(counter, 'utf8')); } catch {}
+    writeFileSync(counter, String(count + 1));
+    const message = (id, input) => ({ info: { id, sessionID: 'oc-one', role: 'assistant', providerID: 'test', modelID: 'model', tokens: { input, output: 2, reasoning: 1, cache: { read: 0, write: 0 } } } });
+    console.log(JSON.stringify({ messages: count === 0 ? [message('old', 100)] : [message('old', 100), message('new', 7)] }));
+    process.exit(0);
+  }`;
+  const fx = await fixture(t, 'opencode', [ids.opencode('oc-one'), finals.opencode], extra);
+  await fx.run({ resumeSessionId: 'oc-one' });
+  assert.equal(fx.usage[0].accounting_scope, 'execution');
+  assert.equal(fx.usage[0].input_tokens, 7);
+  assert.equal(fx.usage[0].output_tokens, 3);
+});
+
+test('OpenCode missing export baseline retains unknown usage', async (t) => {
+  const extra = `if (args[0] === 'export') {
+    const counter = new URL('./export-count', import.meta.url);
+    let count = 0; try { count = Number(readFileSync(counter, 'utf8')); } catch {}
+    writeFileSync(counter, String(count + 1));
+    if (!count) process.exit(1);
+    console.log(JSON.stringify({ messages: [] })); process.exit(0);
+  }`;
+  const fx = await fixture(t, 'opencode', [ids.opencode('oc-one'), finals.opencode], extra);
+  await fx.run({ resumeSessionId: 'oc-one' });
+  assert.equal(fx.usage[0].accounting_scope, 'unknown');
+  assert.equal(fx.usage[0].input_tokens, undefined);
+});
+
+test('resumed Codex preserves current invocation usage when canceled', async (t) => {
+  const fx = await fixture(t, 'codex', [ids.codex('codex-one'),
+    { type: 'turn.completed', usage: { input_tokens: 9, output_tokens: 3 } },
+  ], '', 'await new Promise((resolve) => setTimeout(resolve, 60000));');
+  await assert.rejects(fx.run({ resumeSessionId: 'codex-one', timeoutMs: 100 }), /time limit/);
+  assert.deepEqual(fx.sessions, [{ sessionId: 'codex-one' }]);
+  assert.equal(fx.usage[0].accounting_scope, 'execution');
+  assert.equal(fx.usage[0].input_tokens, 9);
+});
+
+test('worker-authored session fields do not establish native identity', async (t) => {
+  const fx = await fixture(t, 'codex', [{ ...result, thread_id: 'invented', usage: { input_tokens: 8, output_tokens: 2 } }]);
+  await assert.rejects(fx.run({ resumeSessionId: 'invented' }), (error) => error.code === 'session_unavailable');
+  assert.deepEqual(fx.sessions, []);
+  assert.equal(fx.usage[0].accounting_scope, 'unknown');
+});
+
+test('replaced session identity makes all invocation counters untrusted diagnostics', async (t) => {
+  for (const type of Object.keys(ids)) {
+    const counters = { input_tokens: 10, output_tokens: 3, thinking_tokens: 2, cache_read_tokens: 4, cache_write_tokens: 1 };
+    const events = [ids[type]('expected-session'), ids[type]('replacement-session')];
+    if (type === 'agy') events.push({ event: 'step_update', step_update: { id: 'one', usage: counters } }, { ...finals.agy, usage: counters });
+    else if (type === 'codex') events.push({ type: 'turn.completed', usage: counters }, { type: 'token_count', total_token_usage: counters }, finals.codex);
+    else events.push({ type: 'progress', usage: counters }, finals.opencode);
+    const fx = await fixture(t, type, events);
+    await assert.rejects(fx.run({ resumeSessionId: 'expected-session' }), (error) => error.code === 'session_mismatch');
+    assert.ok(fx.usage.length, `expected retained ${type} usage diagnostics`);
+    assert.ok(fx.usage.every((value) => value.accounting_scope === 'unknown' && value.identity_consistent === false && value.trusted === false));
+    assert.deepEqual(fx.sessions, [{ sessionId: 'expected-session' }]);
+  }
+});

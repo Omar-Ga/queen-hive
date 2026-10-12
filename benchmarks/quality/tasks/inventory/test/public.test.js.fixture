@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createInventory } from '../inventory.js';
+
+test('reservation subtracts stock and releases once', () => {
+  const i = createInventory({ book: 5 });
+  const r = i.reserve('r1', 'book', 2);
+  assert.deepEqual(r, { id: 'r1', sku: 'book', quantity: 2, status: 'active' });
+  assert.equal(i.available('book'), 3);
+  i.release('r1');
+  assert.equal(i.available('book'), 5);
+});
+
+test('same reservation is idempotent', () => {
+  const i = createInventory({ pen: 4 });
+  i.reserve('r1', 'pen', 2);
+  i.reserve('r1', 'pen', 2);
+  assert.equal(i.available('pen'), 2);
+});
+
+test('invalid arguments have stable codes', () => {
+  const i = createInventory({ pen: 1 });
+  assert.throws(() => i.reserve('', 'pen', 1), { code: 'INVALID_ARGUMENT' });
+  assert.throws(() => i.reserve('r', 'missing', 1), { code: 'UNKNOWN_SKU' });
+});

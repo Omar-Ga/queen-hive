@@ -1,0 +1,714 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { test } from 'node:test';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+async function availablePort() {
+  const server = createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = server.address().port;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+async function startService(t, root, extraEnv = {}, cwd = repoRoot) {
+  const port = await availablePort();
+  const url = `http://127.0.0.1:${port}`;
+  const service = spawn(process.execPath, [path.join(repoRoot, 'src/service.js'), '--dev'], {
+    cwd,
+    env: {
+      ...process.env,
+      QUEEN_PORT: String(port),
+      QUEEN_DATA_DIR: path.join(root, 'state'),
+      QUEEN_PROJECT_ROOT: path.join(root, 'ordinary-folder'),
+      QUEEN_AGY_PATH: path.join(root, 'fake-agy.mjs'),
+      QUEEN_CODEX_PATH: path.join(root, 'fake-codex.mjs'),
+      QUEEN_OPENCODE_PATH: path.join(root, 'fake-opencode.mjs'),
+      QUEEN_PRINT_TIMEOUT: '10s',
+      CAPTURE_DIR: path.join(root, 'capture'),
+      ...extraEnv,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  service.stdout.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
+  service.stderr.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
+  const stop = async () => {
+    if (service.exitCode !== null) return;
+    service.kill('SIGTERM');
+    await Promise.race([once(service, 'exit'), new Promise((resolve) => setTimeout(resolve, 3_000))]);
+  };
+  t.after(stop);
+  for (let i = 0; i < 100; i += 1) {
+    try {
+      if ((await fetch(`${url}/v1/health`)).ok) break;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.match(output, /Queen service listening/, output);
+  const token = (await readFile(path.join(root, 'state', 'service.token'), 'utf8')).trim();
+  const request = async (route, options = {}) => {
+    const response = await fetch(`${url}${route}`, {
+      ...options,
+      headers: { authorization: `Bearer ${token}`, ...options.headers },
+    });
+    return { response, body: await response.json() };
+  };
+  return { service, stop, url, request };
+}
+
+async function fixture(t, options = {}) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'queen-adapter-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await Promise.all([
+    mkdir(path.join(root, 'ordinary-folder')),
+    mkdir(path.join(root, 'capture')),
+    mkdir(path.join(root, 'state')),
+  ]);
+
+  const agy = `#!/usr/bin/env node
+if (process.argv.slice(2).includes('models')) {
+  console.log('Fetching available models...');
+  console.log('gemini-3.8-flash-low\\tGemini 3.8 Flash (Low)');
+  console.log('gemini-3.8-flash-high\\tGemini 3.8 Flash (High)');
+  process.exit(0);
+}
+import { appendFileSync } from 'node:fs';
+let input = '';
+for await (const chunk of process.stdin) input += chunk;
+const prompt = JSON.parse(input.trim()).message.content;
+const execution = { cli: 'agy', prompt, args: process.argv.slice(2), cwd: process.cwd() };
+appendFileSync(process.env.CAPTURE_DIR + '/executions.jsonl', JSON.stringify(execution) + '\\n');
+appendFileSync(process.env.CAPTURE_DIR + '/order.txt', 'agy\\n');
+if (process.env.AGY_FAIL) process.exit(19);
+if (process.env.AGY_USAGE_BEFORE_HANG) {
+  const usage = { input_tokens: 19, output_tokens: 6, thinking_tokens: 2, cache_read_tokens: 4, total_tokens: 25 };
+  console.log(JSON.stringify({ event: 'step_update', step_update: { step_index: 0, usage } }));
+  console.log(JSON.stringify({ event: 'result', usage, result: { result: { status: 'SUCCESS', structured_output: { status: 'completed', result: 'partial', handoff: 'partial' } } } }));
+}
+if (process.env.AGY_HANG || process.env.AGY_USAGE_BEFORE_HANG) { await new Promise((resolve) => setTimeout(resolve, 60_000)); process.exit(0); }
+if (process.env.AGY_MALFORMED) { console.log('this is not stream-json {{{'); process.exit(0); }
+console.log(JSON.stringify({ event: 'step_update', step_update: { step_index: 0, message: 'working', ...(process.env.AGY_USAGE ? { usage: { input_tokens: 123, output_tokens: 45, thinking_tokens: 5, cache_read_tokens: 25, total_tokens: 168 } } : {}) } }));
+const blocked = Boolean(process.env.AGY_BLOCKED);
+const result = {
+  status: blocked ? 'blocked' : 'completed',
+  result: blocked ? 'AGY blocker reported.' : 'AGY task verified.',
+  handoff: 'AGY-HANDOFF-PAYLOAD',
+};
+console.log(JSON.stringify({ event: 'result', ...(process.env.AGY_USAGE ? { usage: { input_tokens: 123, output_tokens: 45, thinking_tokens: 5, cache_read_tokens: 25, total_tokens: 168 } } : {}), result: { result: { status: 'SUCCESS', denied_actions: [], structured_output: result } } }));
+`;
+
+  const codex = `#!/usr/bin/env node
+if (process.argv.includes('debug') && process.argv.includes('models')) {
+  console.log(JSON.stringify({ models: [
+    { slug: 'gpt-6-luna', display_name: 'GPT-6-Luna', visibility: 'list', default_reasoning_level: 'medium', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }, { effort: 'high' }, { effort: 'xhigh' }] },
+    { slug: 'gpt-6-astra', display_name: 'GPT-6-Astra', visibility: 'list', default_reasoning_level: 'low', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }] },
+  ] }));
+  process.exit(0);
+}
+import { appendFileSync } from 'node:fs';
+let prompt = '';
+for await (const chunk of process.stdin) prompt += chunk;
+const execution = { cli: 'codex', prompt, args: process.argv.slice(2), cwd: process.cwd() };
+appendFileSync(process.env.CAPTURE_DIR + '/executions.jsonl', JSON.stringify(execution) + '\\n');
+appendFileSync(process.env.CAPTURE_DIR + '/order.txt', 'codex\\n');
+if (process.env.CODER_USAGE_BEFORE_HANG) console.log(JSON.stringify({ type: 'turn.completed', thread_id: 'thread-test', turn_id: 'turn-test', usage: { input_tokens: 29, output_tokens: 11, cached_input_tokens: 7, cache_write_tokens: 2 } }));
+if (process.env.CODER_HANG || process.env.CODER_USAGE_BEFORE_HANG) { await new Promise((resolve) => setTimeout(resolve, 60_000)); process.exit(0); }
+if (process.env.CODER_STREAM && process.env.CODER_FAIL) {
+  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'pwd', aggregated_output: '/project', status: 'completed', exit_code: 0 } }));
+}
+if (process.env.CODER_LARGE_STREAM) console.log(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'cat large.txt', aggregated_output: 'large-output '.repeat(12_000), status: 'completed', exit_code: 0 } }));
+if (process.env.CODER_FAIL) process.exit(17);
+if (process.env.CODER_MALFORMED) { console.log('not-json-at-all {{{'); process.exit(0); }
+process.stderr.write('codex progress\\n');
+const blocked = Boolean(process.env.CODER_BLOCKED);
+const result = {
+  status: blocked ? 'blocked' : 'completed',
+  result: blocked ? 'Codex blocker reported.' : 'Codex task verified.',
+  handoff: 'CODEX-HANDOFF-PAYLOAD',
+  ...(process.env.CODER_USAGE ? { usage: { input_tokens: 7, output_tokens: 8 } } : {}),
+};
+if (process.env.CODER_STREAM) {
+  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'pwd', aggregated_output: '/project', status: 'completed', exit_code: 0, duration_ms: 12 } }));
+  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(result) } }));
+} else {
+console.log(JSON.stringify(result));
+}
+`;
+
+const opencode = `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+if (process.argv[2] === '--version') { console.log('1.18.33'); process.exit(0); }
+if (process.argv[2] === 'export') {
+  for await (const _chunk of process.stdin) {}
+  appendFileSync(process.env.CAPTURE_DIR + '/exported-sessions.txt', process.argv[3] + '\\n');
+  console.log(JSON.stringify({ info: { version: '1.18.33' }, messages: [
+    { info: { id: 'assistant-1', sessionID: process.argv[3], role: 'assistant', modelID: 'muse/spark-1.3', providerID: 'muse', cost: 0, tokens: { input: 41, output: 12, reasoning: 3, cache: { read: 5, write: 2 } } } },
+    { info: { id: 'other-session', sessionID: 'other-session', role: 'assistant', modelID: 'muse/spark-1.3', providerID: 'muse', tokens: { input: 900, output: 100, reasoning: 0, cache: { read: 0, write: 0 } } } },
+  ] }));
+  process.exit(0);
+}
+if (process.argv[2] === 'models') {
+  console.log('openai/gpt-6-luna');
+  console.log(JSON.stringify({ variants: { none: {}, low: {}, medium: {} } }, null, 2));
+  console.log('anthropic/claude-4-sonnet');
+  console.log(JSON.stringify({ variants: { high: {} } }, null, 2));
+  process.exit(0);
+}
+let prompt = '';
+for await (const chunk of process.stdin) prompt += chunk;
+const execution = { cli: 'opencode', prompt, args: process.argv.slice(2), cwd: process.cwd(), PWD: process.env.PWD };
+appendFileSync(process.env.CAPTURE_DIR + '/executions.jsonl', JSON.stringify(execution) + '\\n');
+appendFileSync(process.env.CAPTURE_DIR + '/order.txt', 'opencode\\n');
+if (process.env.OPENCODE_EXPORT_USAGE) console.log(JSON.stringify({ type: 'step-start', sessionID: 'session-exact' }));
+if (process.env.OPENCODE_HANG || process.env.OPENCODE_EXPORT_USAGE) { await new Promise((resolve) => setTimeout(resolve, 60_000)); process.exit(0); }
+if (process.env.OPENCODE_FAIL) process.exit(18);
+if (process.env.OPENCODE_ERROR_EVENT) {
+  console.log(JSON.stringify({ type: 'error', error: { name: 'ProviderError', message: 'Provider rejected request' } }));
+  process.exit(0);
+}
+const result = {
+  status: process.env.OPENCODE_BLOCKED ? 'blocked' : 'completed',
+  result: process.env.OPENCODE_BLOCKED ? 'OpenCode blocker reported.' : 'OpenCode task verified.',
+  handoff: 'OPENCODE-HANDOFF-PAYLOAD',
+};
+if (process.env.OPENCODE_USAGE) console.log(JSON.stringify({ type: 'progress', usage: { input_tokens: 9, output_tokens: 10 } }));
+if (process.env.OPENCODE_STREAM) {
+  console.log(JSON.stringify({ type: 'reasoning', part: { type: 'reasoning', text: 'Explicit thinking block.' } }));
+  console.log(JSON.stringify({ type: 'tool_use', part: { tool: 'shell', state: { input: { command: 'pwd' }, output: '/project', status: 'completed' }, time: { start: 1, end: 3 } } }));
+}
+if (process.env.OPENCODE_MANY) {
+  for (let i = 0; i < 520; i += 1) console.log(JSON.stringify({ type: 'tool_use', part: { tool: 'shell', state: { input: { command: 'pwd' }, output: 'api_key=ThisIsASecretValueThatIsLongEnoughForRedaction', status: 'completed' } } }));
+}
+console.log(JSON.stringify({ type: 'text', part: { type: 'text', text: process.env.OPENCODE_BAD_JSON ? 'not json' : JSON.stringify(result), time: { end: Date.now() } } }));
+`;
+
+  await Promise.all([
+    writeFile(path.join(root, 'fake-agy.mjs'), agy, { mode: 0o755 }),
+    writeFile(path.join(root, 'fake-codex.mjs'), codex, { mode: 0o755 }),
+    writeFile(path.join(root, 'fake-opencode.mjs'), opencode, { mode: 0o755 }),
+  ]);
+
+  const workerEnv = { QUEENCTL_PATH: path.join(repoRoot, 'src/cli.js') };
+  for (const [key, value] of Object.entries(options)) {
+    if (key === 'maxActiveJobs' || key === 'shutdownGraceMs' || key === 'cancelKillGraceMs' || key === 'sseHeartbeatMs' || key === 'agyPath' || key === 'codexPath' || key === 'opencodePath' || key === 'printTimeout') continue;
+    if (typeof value === 'boolean' && value) {
+      const map = {
+        agyBlocked: 'AGY_BLOCKED', agyFails: 'AGY_FAIL', agyMalformed: 'AGY_MALFORMED', agyHang: 'AGY_HANG', agyUsage: 'AGY_USAGE', agyUsageBeforeHang: 'AGY_USAGE_BEFORE_HANG',
+        coderBlocked: 'CODER_BLOCKED', coderFails: 'CODER_FAIL', coderMalformed: 'CODER_MALFORMED', coderHang: 'CODER_HANG', coderUsage: 'CODER_USAGE', coderUsageBeforeHang: 'CODER_USAGE_BEFORE_HANG',
+        opencodeBlocked: 'OPENCODE_BLOCKED', opencodeFails: 'OPENCODE_FAIL', opencodeBadJson: 'OPENCODE_BAD_JSON',
+        opencodeErrorEvent: 'OPENCODE_ERROR_EVENT', opencodeHang: 'OPENCODE_HANG', opencodeUsage: 'OPENCODE_USAGE', opencodeExportUsage: 'OPENCODE_EXPORT_USAGE',
+        coderStream: 'CODER_STREAM', coderLargeStream: 'CODER_LARGE_STREAM', opencodeStream: 'OPENCODE_STREAM', opencodeMany: 'OPENCODE_MANY',
+      };
+      if (map[key]) workerEnv[map[key]] = '1';
+    }
+  }
+  if (options.maxActiveJobs !== undefined) workerEnv.QUEEN_MAX_ACTIVE_JOBS = String(options.maxActiveJobs);
+  if (options.agyPath) workerEnv.QUEEN_AGY_PATH = options.agyPath;
+  if (options.codexPath) workerEnv.QUEEN_CODEX_PATH = options.codexPath;
+  if (options.opencodePath) workerEnv.QUEEN_OPENCODE_PATH = options.opencodePath;
+  if (options.printTimeout) workerEnv.QUEEN_PRINT_TIMEOUT = options.printTimeout;
+
+  return { root, ...(await startService(t, root, workerEnv)) };
+}
+
+const TERMINAL_STATUSES = ['succeeded', 'failed', 'canceled', 'interrupted'];
+
+async function waitJob(request, id) {
+  for (let i = 0; i < 300; i += 1) {
+    const { body } = await request(`/v1/jobs/${id}`);
+    if (TERMINAL_STATUSES.includes(body.status)) return body;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error('Job did not complete.');
+}
+
+async function saveWorkflow(request, workflow) {
+  return request('/v1/gui/workflow', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ workflow }),
+  });
+}
+
+test('adapter metadata exposes the three runtimes with capabilities', async (t) => {
+  const fx = await fixture(t);
+  const { response, body } = await fx.request('/v1/adapters');
+  assert.equal(response.status, 200);
+  assert.ok(Array.isArray(body.adapters));
+  const ids = body.adapters.map((a) => a.id).sort();
+  assert.deepEqual(ids, ['agy', 'codex', 'opencode']);
+  const byId = Object.fromEntries(body.adapters.map((a) => [a.id, a]));
+  assert.equal(byId.agy.supportsEffort, true);
+  assert.equal(byId.agy.supportsVariant, false);
+  assert.equal(byId.codex.supportsEffort, true);
+  assert.deepEqual(byId.codex.effortLevels, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+  assert.equal(byId.codex.defaultEffort, 'medium');
+  assert.equal(byId.opencode.supportsVariant, true);
+  assert.equal(byId.opencode.modelFormat, 'provider/model');
+  assert.equal(byId.opencode.modelPicker, 'provider-search');
+
+  const health = await (await fetch(`${fx.url}/v1/health`)).json();
+  assert.deepEqual(Object.keys(health.adapters).sort(), ['agy', 'codex', 'opencode']);
+});
+
+test('unsupported options are rejected with actionable errors', async (t) => {
+  const fx = await fixture(t);
+  const cases = [
+    {
+      name: 'invalid effort on agy',
+      node: { id: 'w1', name: 'Agy', type: 'agy', model: 'gemini-3.8-flash-low', effort: 'ultra', instructions: 'Do.' },
+      match: /invalid.*thinking|effort/i,
+    },
+    {
+      name: 'variant on agy',
+      node: { id: 'w1', name: 'Agy', type: 'agy', model: 'm', variant: 'fast', instructions: 'Do.' },
+      match: /does not support.*variant/i,
+    },
+    {
+      name: 'variant on codex',
+      node: { id: 'w1', name: 'Coder', type: 'codex', model: 'gpt-6-luna', variant: 'fast', instructions: 'Do.' },
+      match: /does not support.*variant/i,
+    },
+    {
+      name: 'effort on opencode',
+      node: { id: 'w1', name: 'OC', type: 'opencode', model: 'openai/gpt-6-luna', effort: 'high', instructions: 'Do.' },
+      match: /does not support.*effort|thinking/i,
+    },
+    {
+      name: 'invalid effort value',
+      node: { id: 'w1', name: 'Coder', type: 'codex', model: 'gpt-6-luna', effort: 'turbo', instructions: 'Do.' },
+      match: /thinking level/i,
+    },
+    {
+      name: 'opencode model without provider',
+      node: { id: 'w1', name: 'OC', type: 'opencode', model: 'gpt-6-luna', instructions: 'Do.' },
+      match: /provider\/model/i,
+    },
+    {
+      name: 'unknown adapter',
+      node: { id: 'w1', name: 'X', type: 'fourth', model: 'm', instructions: 'Do.' },
+      match: /invalid CLI type/i,
+    },
+  ];
+  for (const c of cases) {
+    const { response, body } = await saveWorkflow(fx.request, { name: `Bad ${c.name}`, nodes: [c.node], edges: [] });
+    assert.equal(response.status, 400, c.name);
+    assert.match(body.error, c.match, c.name);
+  }
+});
+
+test('valid per-adapter options save, reload, and snapshot unchanged', async (t) => {
+  const fx = await fixture(t);
+  const workflow = {
+    id: 'workflow-compat', name: 'Compat', version: 1, active: true,
+    nodes: [
+      { id: 'a', name: 'Scout', type: 'agy', model: 'gemini-3.8-flash-low', instructions: 'Scout.' },
+      { id: 'c', name: 'Thinker', type: 'codex', model: 'gpt-6-luna', effort: 'xhigh', instructions: 'Think.' },
+      { id: 'o', name: 'OC', type: 'opencode', model: 'openai/gpt-6-luna', variant: 'medium', instructions: 'Work.' },
+    ],
+    edges: [{ id: 'e1', source: 'a', target: 'c' }, { id: 'e2', source: 'c', target: 'o' }],
+  };
+  const { response, body } = await saveWorkflow(fx.request, workflow);
+  assert.equal(response.status, 200);
+  assert.equal(body.workflow.nodes[1].effort, 'xhigh');
+  assert.equal(body.workflow.nodes[2].variant, 'medium');
+
+  const { body: context } = await fx.request('/v1/gui/context');
+  assert.equal(context.workflow.nodes[1].effort, 'xhigh');
+  assert.equal(context.workflow.nodes[2].model, 'openai/gpt-6-luna');
+
+  const manifest = JSON.parse(await readFile(path.join(fx.root, 'state', 'workers', body.workflow.id, 'c', 'manifest.json'), 'utf8'));
+  assert.equal(manifest.type, 'codex');
+  assert.equal(manifest.effort, 'xhigh');
+
+  const { body: accepted } = await fx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ work_order: 'Compat run.', submission_id: 'sub-compat' }),
+  });
+  const job = await waitJob(fx.request, accepted.job_id);
+  assert.equal(job.status, 'succeeded');
+  const snapshot = JSON.parse(await readFile(
+    path.join(fx.root, 'state', 'jobs', accepted.job_id, 'snapshot', 'workers', 'o', 'manifest.json'), 'utf8'));
+  assert.equal(snapshot.type, 'opencode');
+  assert.equal(snapshot.model, 'openai/gpt-6-luna');
+  assert.equal(snapshot.variant, 'medium');
+
+  await fx.stop();
+  const restarted = await startService(t, fx.root);
+  const { body: context2 } = await restarted.request('/v1/gui/context');
+  assert.equal(context2.workflow.nodes[0].type, 'agy');
+  assert.equal(context2.workflow.nodes[1].effort, 'xhigh');
+  assert.equal(context2.workflow.nodes[2].variant, 'medium');
+});
+
+test('mixed agy/codex/opencode chain runs in order with correct flags and predecessor-only handoffs', async (t) => {
+  const fx = await fixture(t);
+  await saveWorkflow(fx.request, {
+    id: 'w', name: 'Mixed', version: 1, active: true,
+    nodes: [
+      { id: 'w1', name: 'Scout', type: 'agy', model: 'gemini-3.8-flash-low', instructions: 'Scout.' },
+      { id: 'w2', name: 'Coder', type: 'codex', model: 'gpt-6-luna', effort: 'xhigh', instructions: 'Code.' },
+      { id: 'w3', name: 'OC', type: 'opencode', model: 'openai/gpt-6-luna', variant: 'medium', instructions: 'Finish.' },
+    ],
+    edges: [{ id: 'e1', source: 'w1', target: 'w2' }, { id: 'e2', source: 'w2', target: 'w3' }],
+  });
+  const workOrder = '## Objective\n\nMixed registry run.\n';
+  const { body: accepted } = await fx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ work_order: workOrder, submission_id: 'sub-mixed-registry' }),
+  });
+  const job = await waitJob(fx.request, accepted.job_id);
+  assert.equal(job.status, 'succeeded');
+  assert.equal(job.node_runs.map((n) => n.type).join(','), 'agy,codex,opencode');
+  assert.equal(job.node_runs[1].effort, 'xhigh');
+  assert.equal(job.node_runs[2].variant, 'medium');
+
+  const executions = (await readFile(path.join(fx.root, 'capture', 'executions.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(executions.map((e) => e.cli).join(','), 'agy,codex,opencode');
+  const [, codexExec, ocExec] = executions;
+  assert.ok(codexExec.args.includes('model_reasoning_effort=xhigh'));
+  assert.ok(codexExec.args.includes('--json'));
+  assert.deepEqual(ocExec.args.slice(0, 5), ['run', '--model', 'openai/gpt-6-luna', '--variant', 'medium']);
+  assert.ok(ocExec.args.includes('--thinking'));
+  assert.equal(executions[0].prompt.includes('## Predecessor handoff'), false);
+  assert.ok(executions[1].prompt.includes('AGY-HANDOFF-PAYLOAD'));
+  assert.ok(executions[2].prompt.includes('CODEX-HANDOFF-PAYLOAD'));
+  assert.equal(executions[2].prompt.includes('AGY-HANDOFF-PAYLOAD'), false);
+});
+
+test('authenticated node transcript stores AGY activity privately and exposes frozen run history', async (t) => {
+  const fx = await fixture(t);
+  await saveWorkflow(fx.request, {
+    name: 'Transcript',
+    nodes: [{ id: 'scout', name: 'Scout', type: 'agy', model: 'gemini-3.8-flash-low', instructions: 'Inspect.' }],
+    edges: [],
+  });
+  const { body: accepted } = await fx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ work_order: 'Transcript-specific work order.', submission_id: 'sub-transcript-scout' }),
+  });
+  const job = await waitJob(fx.request, accepted.job_id);
+  const workflowId = job.workflow_id;
+  const historyPath = `/v1/workflows/${workflowId}/nodes/scout/transcripts`;
+  const unauthenticated = await fetch(`${fx.url}${historyPath}`);
+  assert.equal(unauthenticated.status, 401);
+  const { body: history } = await fx.request(historyPath);
+  assert.equal(history.runs[0].job_id, accepted.job_id);
+  assert.equal(history.runs[0].name, 'Scout');
+  assert.equal(history.runs[0].model, 'gemini-3.8-flash-low');
+  assert.equal(history.runs[0].available, true);
+
+  const { body: transcript } = await fx.request(`/v1/jobs/${accepted.job_id}/nodes/scout/transcript?limit=20`);
+  assert.deepEqual(transcript.events.filter((event) => event.kind === 'activity').map((event) => event.content), ['working']);
+  assert.ok(transcript.events.some((event) => event.kind === 'result' && event.content === 'AGY task verified.'));
+  assert.equal(JSON.stringify(transcript).includes('Transcript-specific work order.'), false);
+  const { body: publicJob } = await fx.request(`/v1/jobs/${accepted.job_id}`);
+  assert.equal(Object.hasOwn(publicJob, 'transcript'), false);
+  assert.equal(Object.hasOwn(publicJob, 'transcript_events'), false);
+  assert.equal(JSON.stringify(publicJob).includes('working'), false);
+  const { body: publicEvents } = await fx.request(`/v1/jobs/${accepted.job_id}/events?limit=500`);
+  assert.equal(JSON.stringify(publicEvents).includes('working'), false);
+  const { body: secondAccepted } = await fx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ work_order: 'Second transcript run.', submission_id: 'sub-transcript-scout-second' }),
+  });
+  await waitJob(fx.request, secondAccepted.job_id);
+  const { body: newestPage } = await fx.request(`${historyPath}?limit=1`);
+  assert.equal(newestPage.runs[0].job_id, secondAccepted.job_id);
+  assert.equal(newestPage.has_more, true);
+  const { body: olderPage } = await fx.request(`${historyPath}?limit=1&offset=${newestPage.next_offset}`);
+  assert.equal(olderPage.runs[0].job_id, accepted.job_id);
+});
+
+test('Codex and OpenCode stream tool details and explicit reasoning into the private transcript', async (t) => {
+  const cases = [
+    { adapter: 'codex', model: 'gpt-6-luna', flag: 'coderStream', expected: ['tool', 'message'] },
+    { adapter: 'opencode', model: 'openai/gpt-6-luna', flag: 'opencodeStream', expected: ['tool', 'reasoning'] },
+  ];
+  for (const item of cases) await t.test(item.adapter, async (st) => {
+    const fx = await fixture(st, { [item.flag]: true });
+    await saveWorkflow(fx.request, { name: `Transcript ${item.adapter}`, nodes: [{ id: 'worker', name: 'Worker', type: item.adapter, model: item.model, instructions: 'Do the work.' }], edges: [] });
+    const { body: accepted } = await fx.request('/v1/gui/jobs', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ work_order: 'Capture emitted CLI events.', submission_id: `sub-transcript-${item.adapter}` }),
+    });
+    const job = await waitJob(fx.request, accepted.job_id);
+    assert.equal(job.status, 'succeeded');
+    const { body: transcript } = await fx.request(`/v1/jobs/${accepted.job_id}/nodes/worker/transcript?limit=200`);
+    const kinds = transcript.events.map((event) => event.kind);
+    for (const kind of item.expected) assert.ok(kinds.includes(kind), `${item.adapter} transcript should include ${kind}`);
+    assert.ok(transcript.events.some((event) => event.kind === 'tool' && /Arguments:[\s\S]*Output:[\s\S]*Status/.test(event.content)));
+    if (item.adapter === 'opencode') assert.ok(transcript.events.some((event) => event.kind === 'reasoning' && event.content === 'Explicit thinking block.'));
+  });
+});
+
+test('Codex transcript retains live tool events when the CLI exits unsuccessfully', async (t) => {
+  const fx = await fixture(t, { coderStream: true, coderFails: true });
+  await saveWorkflow(fx.request, { name: 'Failed transcript', nodes: [{ id: 'worker', name: 'Worker', type: 'codex', model: 'gpt-6-luna', instructions: 'Run and fail.' }], edges: [] });
+  const { body: accepted } = await fx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ work_order: 'Keep events emitted before failure.', submission_id: 'sub-transcript-failed-codex' }),
+  });
+  const job = await waitJob(fx.request, accepted.job_id);
+  assert.equal(job.status, 'failed');
+  const { body: transcript } = await fx.request(`/v1/jobs/${accepted.job_id}/nodes/worker/transcript?limit=200`);
+  assert.ok(transcript.events.some((event) => event.kind === 'tool'));
+  assert.ok(transcript.events.some((event) => event.kind === 'status' && event.content.includes('failed')));
+});
+
+test('large Codex tool output is clipped for transcript storage without breaking the worker result', async (t) => {
+  const fx = await fixture(t, { coderLargeStream: true });
+  await saveWorkflow(fx.request, { name: 'Large transcript', nodes: [{ id: 'worker', name: 'Worker', type: 'codex', model: 'gpt-6-luna', instructions: 'Return the requested result.' }], edges: [] });
+  const { body: accepted } = await fx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ work_order: 'Keep large tool output bounded.', submission_id: 'sub-transcript-large-codex' }),
+  });
+  const job = await waitJob(fx.request, accepted.job_id);
+  assert.equal(job.status, 'succeeded');
+  const { body: transcript } = await fx.request(`/v1/jobs/${accepted.job_id}/nodes/worker/transcript?limit=200`);
+  assert.equal(transcript.truncated, true);
+  assert.ok(transcript.events.some((event) => event.kind === 'tool' && event.content_truncated === true));
+  assert.ok(transcript.events.some((event) => event.kind === 'result' && event.content === 'Codex task verified.'));
+});
+
+test('transcript limits preserve final milestones and redact secret-shaped tool output', async (t) => {
+  const fx = await fixture(t, { opencodeMany: true });
+  await saveWorkflow(fx.request, { name: 'Capped transcript', nodes: [{ id: 'worker', name: 'Worker', type: 'opencode', model: 'openai/gpt-6-luna', instructions: 'Emit many events.' }], edges: [] });
+  const { body: accepted } = await fx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ work_order: 'Exercise transcript bounds.', submission_id: 'sub-transcript-bounds' }),
+  });
+  const job = await waitJob(fx.request, accepted.job_id);
+  assert.equal(job.status, 'succeeded');
+  let after = 0;
+  const events = [];
+  let truncated = false;
+  for (let page = 0; page < 4; page += 1) {
+    const { body } = await fx.request(`/v1/jobs/${accepted.job_id}/nodes/worker/transcript?after_seq=${after}&limit=200`);
+    events.push(...body.events);
+    after = body.next_after_seq;
+    truncated ||= body.truncated;
+    if (body.events.length < 200) break;
+  }
+  assert.equal(truncated, true);
+  assert.ok(events.some((event) => event.kind === 'truncated'));
+  assert.ok(events.some((event) => event.kind === 'result' && event.content === 'OpenCode task verified.'));
+  assert.ok(events.some((event) => event.kind === 'handoff' && event.content === 'OPENCODE-HANDOFF-PAYLOAD'));
+  assert.equal(JSON.stringify(events).includes('ThisIsASecretValueThatIsLongEnoughForRedaction'), false);
+});
+
+test('per-adapter blocked results fail the node visibly', async (t) => {
+  for (const [option, cli] of [['agyBlocked', 'agy'], ['coderBlocked', 'codex'], ['opencodeBlocked', 'opencode']]) {
+    await t.test(`${cli} blocked`, async (st) => {
+      const fx = await fixture(st, { [option]: true });
+      const type = cli === 'agy' ? 'agy' : cli === 'codex' ? 'codex' : 'opencode';
+      const model = type === 'opencode' ? 'openai/gpt-6-luna' : type === 'codex' ? 'gpt-6-luna' : 'gemini-3.8-flash-low';
+      await saveWorkflow(fx.request, {
+        name: 'Blocked', nodes: [
+          { id: 'w1', name: 'First', type, model, instructions: 'Do.' },
+          { id: 'w2', name: 'Second', type: 'agy', model: 'gemini-3.8-flash-low', instructions: 'Next.' },
+        ], edges: [{ id: 'e', source: 'w1', target: 'w2' }],
+      });
+      const { body: accepted } = await fx.request('/v1/gui/jobs', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ work_order: 'Blocked run.', submission_id: `sub-blocked-${cli}` }),
+      });
+      const job = await waitJob(fx.request, accepted.job_id);
+      assert.equal(job.status, 'failed');
+      assert.equal(job.node_runs[0].status, 'failed');
+      assert.equal(job.node_runs[0].error_category, 'worker_blocked');
+      assert.equal(job.node_runs[1].status, 'pending');
+    });
+  }
+});
+
+test('per-adapter malformed and provider failures classify correctly', async (t) => {
+  const agyFx = await fixture(t, { agyMalformed: true });
+  await saveWorkflow(agyFx.request, { name: 'M', nodes: [{ id: 'w1', name: 'Solo', type: 'agy', model: 'gemini-3.8-flash-low', instructions: 'Do.' }], edges: [] });
+  const { body: agyAccepted } = await agyFx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ work_order: 'M.', submission_id: 'sub-mal-agy' }),
+  });
+  const agyJob = await waitJob(agyFx.request, agyAccepted.job_id);
+  assert.equal(agyJob.node_runs[0].error_category, 'contract_violation');
+
+  const codexFx = await fixture(t, { coderMalformed: true });
+  await saveWorkflow(codexFx.request, { name: 'M', nodes: [{ id: 'w1', name: 'Solo', type: 'codex', model: 'gpt-6-luna', instructions: 'Do.' }], edges: [] });
+  const { body: codexAccepted } = await codexFx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ work_order: 'M.', submission_id: 'sub-mal-codex' }),
+  });
+  const codexJob = await waitJob(codexFx.request, codexAccepted.job_id);
+  assert.equal(codexJob.node_runs[0].error_category, 'contract_violation');
+
+  const ocFx = await fixture(t, { opencodeBadJson: true });
+  await saveWorkflow(ocFx.request, { name: 'M', nodes: [{ id: 'w1', name: 'Solo', type: 'opencode', model: 'openai/gpt-6-luna', instructions: 'Do.' }], edges: [] });
+  const { body: ocAccepted } = await ocFx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ work_order: 'M.', submission_id: 'sub-mal-oc' }),
+  });
+  const ocJob = await waitJob(ocFx.request, ocAccepted.job_id);
+  assert.equal(ocJob.status, 'failed');
+  assert.match(ocJob.error, /not valid JSON/i);
+
+  const errFx = await fixture(t, { opencodeErrorEvent: true });
+  await saveWorkflow(errFx.request, { name: 'M', nodes: [{ id: 'w1', name: 'Solo', type: 'opencode', model: 'openai/gpt-6-luna', instructions: 'Do.' }], edges: [] });
+  const { body: errAccepted } = await errFx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ work_order: 'M.', submission_id: 'sub-err-oc' }),
+  });
+  const errJob = await waitJob(errFx.request, errAccepted.job_id);
+  assert.match(errJob.error, /Provider rejected request/);
+});
+
+test('missing executable fails visibly without hiding other adapters', async (t) => {
+  const missing = path.join(os.tmpdir(), 'missing-queen-adapter-binary');
+  const cases = [
+    { id: 'agy', pathKey: 'agyPath', model: 'gemini-3.8-flash-low' },
+    { id: 'codex', pathKey: 'codexPath', model: 'gpt-6-luna' },
+    { id: 'opencode', pathKey: 'opencodePath', model: 'openai/gpt-6-luna' },
+  ];
+  for (const c of cases) {
+    await t.test(`${c.id} missing executable`, async (st) => {
+      const fx = await fixture(st, { [c.pathKey]: missing });
+      const { body } = await fx.request('/v1/models');
+      // The other two runtimes still list; only the missing one errors.
+      for (const other of cases) {
+        if (other.id === c.id) {
+          assert.deepEqual(body[other.id], []);
+          assert.match(body.errors[other.id], /Could not find|ENOENT|spawn/i);
+        } else {
+          assert.ok(body[other.id].length > 0, `expected ${other.id} models`);
+          assert.equal(body.errors[other.id], undefined);
+        }
+      }
+      await saveWorkflow(fx.request, { name: 'M', nodes: [{ id: 'w1', name: 'Solo', type: c.id, model: c.model, instructions: 'Do.' }], edges: [] });
+      const { body: accepted } = await fx.request('/v1/gui/jobs', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ work_order: 'Missing binary.', submission_id: `sub-missing-bin-${c.id}` }),
+      });
+      const job = await waitJob(fx.request, accepted.job_id);
+      assert.equal(job.status, 'failed');
+      assert.equal(job.node_runs[0].error_category, 'startup_failure');
+    });
+  }
+});
+
+test('manual model IDs run even when discovery is unavailable', async (t) => {
+  const fx = await fixture(t);
+  await saveWorkflow(fx.request, {
+    name: 'Manual', nodes: [{ id: 'w1', name: 'Custom', type: 'agy', model: 'custom-manual-model-xyz', instructions: 'Do.' }], edges: [],
+  });
+  const { body: accepted } = await fx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ work_order: 'Manual model.', submission_id: 'sub-manual' }),
+  });
+  const job = await waitJob(fx.request, accepted.job_id);
+  assert.equal(job.status, 'succeeded');
+  assert.equal(job.node_runs[0].model, 'custom-manual-model-xyz');
+});
+
+test('shared conformance: success reports activity and null usage for every adapter', async (t) => {
+  const cases = [
+    { id: 'agy', model: 'gemini-3.8-flash-low' },
+    { id: 'codex', model: 'gpt-6-luna' },
+    { id: 'opencode', model: 'openai/gpt-6-luna' },
+  ];
+  for (const c of cases) {
+    await t.test(`${c.id} success`, async (st) => {
+      const fx = await fixture(st);
+      await saveWorkflow(fx.request, { name: 'S', nodes: [{ id: 'w1', name: 'Solo', type: c.id, model: c.model, instructions: 'Do.' }], edges: [] });
+      const { body: accepted } = await fx.request('/v1/gui/jobs', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ work_order: 'Succeed.', submission_id: `sub-success-${c.id}` }),
+      });
+      const job = await waitJob(fx.request, accepted.job_id);
+      assert.equal(job.status, 'succeeded');
+      assert.equal(job.node_runs[0].status, 'succeeded');
+      assert.ok(job.node_runs[0].result && job.node_runs[0].result.trim());
+      assert.ok(job.node_runs[0].handoff && job.node_runs[0].handoff.trim());
+      assert.equal(job.node_runs[0].usage, null);
+      const { body: events } = await fx.request(`/v1/jobs/${accepted.job_id}/events?limit=500`);
+      const types = events.events.map((e) => e.type);
+      assert.ok(types.includes('node.completed'), `expected node.completed for ${c.id}`);
+      assert.ok(types.includes('node.activity'), `expected node.activity for ${c.id}`);
+    });
+  }
+});
+
+test('shared conformance: usage is present when reported for every adapter', async (t) => {
+  const cases = [
+    { id: 'agy', model: 'gemini-3.8-flash-low', usageKey: 'agyUsage', expected: { input_tokens: 148, output_tokens: 50, cached_input_tokens: 25, cache_read_tokens: 25, reasoning_tokens: 5, provider: 'google', model: 'gemini-3.8-flash-low', scope: 'cumulative', accounting_scope: 'execution', source: 'agy-step-usage+result-total-verified', trusted: true, complete: false, identity_consistent: true } },
+    { id: 'codex', model: 'gpt-6-luna', usageKey: 'coderUsage', expected: { input_tokens: 7, output_tokens: 8, provider: 'openai', model: 'gpt-6-luna', scope: 'unknown', accounting_scope: 'unknown', source: 'assistant-reported', trusted: false, complete: false, identity_consistent: true } },
+    { id: 'opencode', model: 'openai/gpt-6-luna', usageKey: 'opencodeUsage', expected: { input_tokens: 9, output_tokens: 10, provider: 'openai', model: 'openai/gpt-6-luna', scope: 'unknown', accounting_scope: 'unknown', source: 'opencode-json-event', trusted: true, complete: false, identity_consistent: true } },
+  ];
+  for (const c of cases) {
+    await t.test(`${c.id} usage`, async (st) => {
+      const fx = await fixture(st, { [c.usageKey]: true });
+      await saveWorkflow(fx.request, { name: 'U', nodes: [{ id: 'w1', name: 'Solo', type: c.id, model: c.model, instructions: 'Do.' }], edges: [] });
+      const { body: accepted } = await fx.request('/v1/gui/jobs', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ work_order: 'U.', submission_id: `sub-usage-${c.id}` }),
+      });
+      const job = await waitJob(fx.request, accepted.job_id);
+      assert.equal(job.status, 'succeeded');
+      assert.deepEqual(job.node_runs[0].usage, c.expected);
+    });
+  }
+});
+
+test('timeout is classified through the shared execution boundary', async (t) => {
+  const cases = [
+    { id: 'agy', model: 'gemini-3.8-flash-low', hangKey: 'agyHang' },
+    { id: 'codex', model: 'gpt-6-luna', hangKey: 'coderHang' },
+    { id: 'opencode', model: 'openai/gpt-6-luna', hangKey: 'opencodeHang' },
+  ];
+  for (const c of cases) {
+    await t.test(`${c.id} timeout`, async (st) => {
+      const fx = await fixture(st, { [c.hangKey]: true, printTimeout: '2s' });
+      await saveWorkflow(fx.request, { name: 'T', nodes: [{ id: 'w1', name: 'Solo', type: c.id, model: c.model, instructions: 'Do.' }], edges: [] });
+      const { body: accepted } = await fx.request('/v1/gui/jobs', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ work_order: 'Hang.', submission_id: `sub-timeout-${c.id}` }),
+      });
+      const job = await waitJob(fx.request, accepted.job_id);
+      assert.equal(job.status, 'failed');
+      assert.equal(job.node_runs[0].error_category, 'timeout');
+      assert.equal(job.node_runs[0].exit?.timeout, true);
+    });
+  }
+});
+
+test('reported usage survives worker timeouts', async (t) => {
+  for (const item of [
+    { type: 'agy', model: 'gemini-3.8-flash-low', flag: 'agyUsageBeforeHang', input: 23, output: 8, scope: 'cumulative' },
+    { type: 'codex', model: 'gpt-6-luna', flag: 'coderUsageBeforeHang', input: 29, output: 11, scope: 'cumulative' },
+    { type: 'opencode', model: 'muse/spark-1.3', flag: 'opencodeExportUsage', input: 48, output: 15, scope: 'per-request' },
+  ]) {
+    await t.test(item.type, async (st) => {
+      const fx = await fixture(st, { [item.flag]: true, printTimeout: '1s' });
+      await saveWorkflow(fx.request, { name: 'Timeout usage', nodes: [{ id: 'w1', name: 'Solo', type: item.type, model: item.model, instructions: 'Do.' }], edges: [] });
+      const { body: accepted } = await fx.request('/v1/gui/jobs', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ work_order: 'Preserve usage.', submission_id: `sub-timeout-usage-${item.type}` }),
+      });
+      const job = await waitJob(fx.request, accepted.job_id);
+      assert.equal(job.status, 'failed');
+      assert.equal(job.node_runs[0].error_category, 'timeout');
+      assert.equal(job.node_runs[0].usage.input_tokens, item.input);
+      assert.equal(job.node_runs[0].usage.output_tokens, item.output);
+      assert.equal(job.node_runs[0].usage.scope, item.scope);
+      if (item.type === 'opencode') {
+        const usage = job.node_runs[0].usage;
+        assert.equal(usage.session_id, 'session-exact');
+        assert.equal(usage.source, 'opencode-session-export');
+        assert.equal(usage.provider, 'muse');
+        assert.equal(usage.cache_read_tokens, 5);
+        assert.equal(usage.cache_write_tokens, 2);
+        assert.equal(usage.reasoning_tokens, 3);
+        assert.equal(usage.provider_cost_usd, 0);
+        assert.equal(await readFile(path.join(fx.root, 'capture', 'exported-sessions.txt'), 'utf8'), 'session-exact\n');
+      }
+    });
+  }
+});

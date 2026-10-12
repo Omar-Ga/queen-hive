@@ -1,0 +1,372 @@
+#!/usr/bin/env node
+import { readFile, realpath } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { requestJson } from './http-client.js';
+
+const baseUrl = (process.env.QUEEN_URL || `http://127.0.0.1:${process.env.QUEEN_PORT || 4174}`).replace(/\/$/, '');
+const dataDir = path.resolve(process.env.QUEEN_DATA_DIR || path.join(os.homedir(), '.local', 'state', 'queen-worker'));
+const [command, ...args] = process.argv.slice(2);
+
+const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'canceled', 'interrupted']);
+
+function usage() {
+  process.stderr.write(
+    'Usage:\n' +
+    '  queenctl submit <work-order.md> [--submission-id <id>] [--checks <file.json>] [--workflow <name-or-id>]\n' +
+    '  queenctl workflows\n' +
+    '  queenctl workflow show <id-or-name>\n' +
+    '  queenctl workflow create <workflow.json>\n' +
+    '  queenctl workflow update <id-or-name> <update.json>\n' +
+    '  queenctl adapters\n' +
+    '  queenctl models [--adapter <type>] [--refresh]\n' +
+    '  queenctl wait <job-id> [--quiet]\n' +
+    '  queenctl status <job-id>\n' +
+    '  queenctl cancel <job-id> [--reason <text>]\n' +
+    '  queenctl events <job-id> [--after <seq>] [--limit <n>]\n' +
+    '  queenctl summary <job-id>\n' +
+    '  queenctl acceptance <job-id>\n' +
+    '  queenctl executions <job-id>\n' +
+    '  queenctl execution <job-id> <execution-id>\n' +
+    '  queenctl handoff "<text>" [--job <id>] [--node <id>]\n' +
+    '  queenctl complete "<summary>" [--blocked] [scope flags]\n' +
+    '  queenctl complete -f <file> [--blocked] [scope flags]\n' +
+    '  queenctl handoff -f <file> [--job <id>] [--node <id>] [--execution <id>] [--submission-id <id>]\n' +
+    '  queenctl loop complete "<evidence>" [--job <id>] [--node <id>] [--execution <id>] [--submission-id <id>]\n' +
+    '  queenctl loop complete -f <file> [scope flags]\n'
+  );
+  process.exit(2);
+}
+
+async function request(routePath, options = {}) {
+  const token = process.env.QUEEN_TOKEN || (await readFile(path.join(dataDir, 'service.token'), 'utf8')).trim();
+  return requestJson(`${baseUrl}${routePath}`, {
+    ...options, headers: { ...options.headers, authorization: `Bearer ${token}` },
+  });
+}
+
+async function resolveWorkflow(selector) {
+  const data = await request('/v1/workflows');
+  const workflow = (data.workflows || []).find((item) => item.id === selector)
+    || (data.workflows || []).find((item) => item.name.toLowerCase() === selector.toLowerCase());
+  if (!workflow) throw new Error(`Unknown workflow '${selector}'.`);
+  return workflow;
+}
+
+async function readJsonFile(filename) {
+  try { return JSON.parse(await readFile(filename, 'utf8')); }
+  catch (error) { throw new Error(`Failed to read JSON file '${filename}': ${error.message}`); }
+}
+
+async function waitFor(jobId, { quiet = false } = {}) {
+  let job;
+  let previousStatus = null;
+  let previousActivity = null;
+  do {
+    try { job = await request(`/v1/jobs/${encodeURIComponent(jobId)}`); }
+    catch (error) {
+      throw new Error(`Monitoring job ${jobId} stopped; last known status: ${job?.status || 'unknown'}. Work may still be running. Resume with queenctl wait ${jobId}. ${error.message}`);
+    }
+    if (job.status !== previousStatus || (job.activity && job.activity !== previousActivity)) {
+      if (!quiet) process.stderr.write(`Job ${job.job_id}: ${job.status}${job.activity ? ` · ${job.activity}` : ''}\n`);
+      previousStatus = job.status;
+      previousActivity = job.activity;
+    }
+    if (!TERMINAL_STATUSES.has(job.status)) await new Promise((resolve) => setTimeout(resolve, 700));
+  } while (!TERMINAL_STATUSES.has(job.status));
+  return job;
+}
+
+function printAcceptance(accepted, fallbackSubmissionId) {
+  process.stdout.write(`${JSON.stringify({
+    job_id: accepted.job_id,
+    submission_id: accepted.submission_id ?? fallbackSubmissionId,
+    status: accepted.status ?? 'queued',
+    project_root: accepted.project_root,
+    ...(typeof accepted.idempotent_replay === 'boolean' ? { idempotent_replay: accepted.idempotent_replay } : {}),
+    ...(accepted.workflow_id ? { workflow_id: accepted.workflow_id } : {}),
+    ...(accepted.workflow_name ? { workflow_name: accepted.workflow_name } : {}),
+    ...(accepted.workspace_path ? { workspace_path: accepted.workspace_path } : {}),
+  })}\n`);
+}
+
+function printFinal(job, { compact = false } = {}) {
+  if (compact) {
+    const last = job.executions?.at(-1);
+    const brief = (value) => typeof value === 'string' ? value.slice(0, 2000) : value;
+    process.stdout.write(`${JSON.stringify({ job_id: job.job_id, status: job.status,
+      result: brief(job.result), error: brief(job.error),
+      ...(typeof job.result === 'string' && job.result.length > 2000 ? { result_truncated: true } : {}),
+      ...(typeof job.error === 'string' && job.error.length > 2000 ? { error_truncated: true } : {}),
+      project_root: job.project_root, workspace_path: job.workspace_path,
+      acceptance_status: job.acceptance_status,
+      ...(job.loop ? { loop: { status: job.loop.status, pass: job.loop.pass, max_passes: job.loop.max_passes } } : {}),
+      ...(job.after_run_warnings?.length ? { after_run_warning_count: job.after_run_warnings.length } : {}),
+      ...(last ? { final_execution: { execution_id: last.execution_id, node_id: last.node_id,
+        status: last.status, paths: last.paths } } : {}),
+    })}\n`);
+    process.exitCode = job.status === 'succeeded' ? 0 : 1;
+    return;
+  }
+  process.stdout.write(`${JSON.stringify({
+    job_id: job.job_id,
+    submission_id: job.submission_id,
+    status: job.status,
+    work_order: job.work_order,
+    ...(job.handoff ? { handoff: job.handoff } : {}),
+    ...(Array.isArray(job.node_runs) ? { node_runs: job.node_runs } : {}),
+    ...(Array.isArray(job.after_run_runs) ? { after_run_runs: job.after_run_runs } : {}),
+    ...(Array.isArray(job.after_run_warnings) && job.after_run_warnings.length > 0 ? { after_run_warnings: job.after_run_warnings } : {}),
+    result: job.result,
+    error: job.error,
+    ...(job.acceptance_status ? { acceptance_status: job.acceptance_status } : {}),
+    ...(Array.isArray(job.acceptance_results) ? { acceptance_results: job.acceptance_results } : {}),
+    workflow_version: job.workflow_version,
+    workspace_path: job.workspace_path,
+    loop: job.loop,
+    active_execution_id: job.active_execution_id,
+    ...(Array.isArray(job.executions) ? { executions: job.executions } : {}),
+  })}\n`);
+  process.exitCode = job.status === 'succeeded' ? 0 : 1;
+}
+
+try {
+  if (command === 'submit') {
+    const filename = args[0];
+    if (!filename || filename.startsWith('-')) usage();
+    let submissionId = randomUUID();
+    let checksFile = null;
+    let workflowSelector = null;
+    const seenFlags = new Set();
+    for (let i = 1; i < args.length; i++) {
+      const flag = args[i];
+      if (flag === '--submission-id' || flag === '--checks' || flag === '--workflow') {
+        const value = args[i + 1];
+        if (value === undefined || value === '' || value === '--submission-id' || value === '--checks' || value === '--workflow') usage();
+        if (seenFlags.has(flag)) usage();
+        seenFlags.add(flag);
+        i++;
+        if (flag === '--submission-id') submissionId = value;
+        else if (flag === '--checks') checksFile = value;
+        else if (flag === '--workflow') workflowSelector = value;
+      } else {
+        usage();
+      }
+    }
+    const workOrder = await readFile(filename, 'utf8');
+    const projectRoot = await realpath(process.cwd());
+    let acceptanceChecks;
+    if (checksFile) {
+      try {
+        const checksContent = await readFile(checksFile, 'utf8');
+        acceptanceChecks = JSON.parse(checksContent);
+        if (!Array.isArray(acceptanceChecks)) throw new Error('Checks JSON must be an array.');
+      } catch (err) {
+        throw new Error(`Failed to read checks file: ${err.message}`);
+      }
+    }
+    process.stderr.write(`Submission ID ${submissionId}\n`);
+    const body = { work_order: workOrder, submission_id: submissionId, project_root: projectRoot };
+    if (checksFile) body.acceptance_checks = acceptanceChecks;
+    if (workflowSelector) body.workflow = workflowSelector;
+    const accepted = await request('/v1/gui/jobs', {
+      method: 'POST',
+      idempotent: true,
+      validateBody: (receipt) => typeof receipt?.job_id === 'string' && receipt.job_id.length > 0
+        && receipt.submission_id === submissionId && receipt.project_root === projectRoot
+        && ['queued', 'running', ...TERMINAL_STATUSES].includes(receipt.status),
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    process.stderr.write(`Accepted job ${accepted.job_id}\n`);
+    process.stderr.write(`Follow with: queenctl wait ${accepted.job_id}\n`);
+    printAcceptance(accepted, submissionId);
+  } else if (command === 'workflow') {
+    const [action, selector, filename] = args;
+    if (action === 'show' && selector && args.length === 2) {
+      const workflow = await resolveWorkflow(selector);
+      const data = await request(`/v1/workflows/${encodeURIComponent(workflow.id)}`);
+      process.stdout.write(`${JSON.stringify(data)}\n`);
+    } else if (action === 'create' && selector && args.length === 2) {
+      const workflow = await readJsonFile(selector);
+      const data = await request('/v1/workflows', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ workflow }),
+      });
+      process.stdout.write(`${JSON.stringify(data)}\n`);
+    } else if (action === 'update' && selector && filename && args.length === 3) {
+      const workflow = await resolveWorkflow(selector);
+      const update = await readJsonFile(filename);
+      if (!update.workflow || !Number.isSafeInteger(update.expected_version) || update.expected_version < 1) {
+        throw new Error('Update JSON must contain workflow and a positive expected_version from workflow show.');
+      }
+      const data = await request(`/v1/workflows/${encodeURIComponent(workflow.id)}`, {
+        method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(update),
+      });
+      process.stdout.write(`${JSON.stringify(data)}\n`);
+    } else usage();
+  } else if (command === 'adapters' || command === 'models') {
+    let adapter = null;
+    let refresh = false;
+    for (let i = 0; i < args.length; i += 1) {
+      if (command === 'models' && args[i] === '--adapter' && args[i + 1] && !args[i + 1].startsWith('-') && !adapter) adapter = args[++i];
+      else if (command === 'models' && args[i] === '--refresh' && !refresh) refresh = true;
+      else usage();
+    }
+    const query = new URLSearchParams();
+    if (adapter) query.set('type', adapter);
+    if (refresh) query.set('refresh', '1');
+    const data = await request(`/v1/${command}${query.size ? `?${query}` : ''}`);
+    process.stdout.write(`${JSON.stringify(data)}\n`);
+  } else if (command === 'workflows') {
+    if (args.length > 1 || (args.length === 1 && args[0] !== 'list')) usage();
+    const data = await request('/v1/workflows');
+    process.stdout.write(`${JSON.stringify(data)}\n`);
+  } else if (command === 'wait') {
+    const quiet = args.includes('--quiet');
+    const positional = args.filter((arg) => arg !== '--quiet');
+    const jobId = positional[0];
+    if (!jobId || jobId.startsWith('-') || positional.length !== 1 || args.length !== (quiet ? 2 : 1)) usage();
+    printFinal(await waitFor(jobId, { quiet }), { compact: quiet });
+  } else if (command === 'status') {
+    const jobId = args[0];
+    if (!jobId || args.length !== 1) usage();
+    const job = await request(`/v1/jobs/${encodeURIComponent(jobId)}`);
+    printFinal(job);
+  } else if (command === 'cancel') {
+    const jobId = args[0];
+    if (!jobId || args[0].startsWith('-')) usage();
+    let reason = '';
+    for (let i = 1; i < args.length; i++) {
+      if (args[i] === '--reason' && args[i + 1] !== undefined) reason = args[++i];
+      else usage();
+    }
+    if (reason.length > 5000) {
+      process.stderr.write('Cancel reason is too long.\n');
+      process.exitCode = 1;
+    } else {
+      const outcome = await request(`/v1/jobs/${encodeURIComponent(jobId)}/cancel`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      });
+      const job = outcome.job || outcome;
+      process.stderr.write(`Job ${jobId}: ${job.status || 'canceled'}\n`);
+      process.stdout.write(`${JSON.stringify(job)}\n`);
+      process.exitCode = job.status === 'succeeded' ? 0 : 1;
+    }
+  } else if (command === 'events') {
+    const jobId = args[0];
+    if (!jobId || args[0].startsWith('-')) usage();
+    let after = 0;
+    let limit = 200;
+    for (let i = 1; i < args.length; i++) {
+      if (args[i] === '--after' && args[i + 1] !== undefined) after = Number(args[++i]);
+      else if (args[i] === '--limit' && args[i + 1] !== undefined) limit = Number(args[++i]);
+      else usage();
+    }
+    if (!Number.isFinite(after) || after < 0) usage();
+    if (!Number.isFinite(limit) || limit < 1) usage();
+    const events = await request(`/v1/jobs/${encodeURIComponent(jobId)}/events?after_seq=${Math.floor(after)}&limit=${Math.floor(limit)}`);
+    process.stdout.write(`${JSON.stringify(events)}\n`);
+  } else if (command === 'summary') {
+    const jobId = args[0];
+    if (!jobId || args.length !== 1) usage();
+    const summary = await request(`/v1/jobs/${encodeURIComponent(jobId)}/summary`);
+    process.stdout.write(`${JSON.stringify(summary)}\n`);
+    process.exitCode = summary.status === 'succeeded' ? 0 : 1;
+  } else if (command === 'acceptance') {
+    const jobId = args[0];
+    if (!jobId || args.length !== 1) usage();
+    const job = await request(`/v1/jobs/${encodeURIComponent(jobId)}`);
+    const output = {
+      job_id: job.job_id,
+      status: job.status,
+      acceptance_status: job.acceptance_status || 'not_configured',
+      acceptance_results: job.acceptance_results || [],
+    };
+    process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
+  } else if (command === 'executions' || command === 'execution') {
+    const [jobId, executionId] = args;
+    if (!jobId || args.length !== (command === 'execution' ? 2 : 1) || (command === 'execution' && !executionId)) usage();
+    const route = `/v1/jobs/${encodeURIComponent(jobId)}/executions${executionId ? `/${encodeURIComponent(executionId)}` : ''}`;
+    process.stdout.write(`${JSON.stringify(await request(route))}\n`);
+  } else if (command === 'handoff' || command === 'complete' || (command === 'loop' && args[0] === 'complete')) {
+    const complete = command === 'loop';
+    const finish = command === 'complete';
+    let blocked = false;
+    const controlArgs = complete ? args.slice(1) : args;
+    let text = '';
+    let jobId = process.env.QUEEN_JOB_ID;
+    let nodeId = process.env.QUEEN_NODE_ID;
+    let filePath = null;
+    let executionId = process.env.QUEEN_EXECUTION_ID;
+    let submissionId = randomUUID();
+    const seenFlags = new Set();
+
+    for (let i = 0; i < controlArgs.length; i++) {
+      const arg = controlArgs[i];
+      if (arg === '--blocked' && finish && !blocked) { blocked = true; continue; }
+      if (['--job', '--node', '--execution', '--submission-id', '-f', '--file'].includes(arg)) {
+        const flag = arg === '-f' ? '--file' : arg;
+        const value = controlArgs[++i];
+        if (!value || value.startsWith('-') || seenFlags.has(flag)) usage();
+        seenFlags.add(flag);
+        if (arg === '--job') jobId = value;
+        else if (arg === '--node') nodeId = value;
+        else if (arg === '--execution') executionId = value;
+        else if (arg === '--submission-id') submissionId = value;
+        else filePath = value;
+      } else if (!arg.startsWith('-')) {
+        if (!text) text = arg;
+        else text += ' ' + arg;
+      } else {
+        usage();
+      }
+    }
+
+    if (filePath) {
+      try {
+        text = await readFile(path.resolve(process.cwd(), filePath), 'utf8');
+      } catch (err) {
+        throw new Error(`Failed to read ${complete ? 'evidence' : finish ? 'summary' : 'handoff'} file: ${err.message}`);
+      }
+    }
+
+    if (!jobId) {
+      throw new Error('Missing job ID. Must set QUEEN_JOB_ID environment variable or specify --job <id>.');
+    }
+    if (!nodeId) {
+      throw new Error('Missing node ID. Must set QUEEN_NODE_ID environment variable or specify --node <id>.');
+    }
+    if (!text || !text.trim()) {
+      throw new Error(`${complete ? 'Completion evidence' : finish ? 'Completion summary' : 'Handoff text'} cannot be empty.`);
+    }
+    if (text.length > 20_000) {
+      throw new Error('Control text exceeds the 20,000 character limit.');
+    }
+    if ((complete || finish) && !executionId) throw new Error('Completion requires QUEEN_EXECUTION_ID or --execution <id>.');
+
+    const body = { submission_id: submissionId, ...(executionId ? { execution_id: executionId } : {}),
+      [complete ? 'evidence' : finish ? 'result' : 'handoff']: text.trim(),
+      ...(finish ? { status: blocked ? 'blocked' : 'completed' } : {}) };
+    process.stderr.write(`Control submission ID ${submissionId}\n`);
+    const receipt = await request(`/v1/jobs/${encodeURIComponent(jobId)}/nodes/${encodeURIComponent(nodeId)}/${complete ? 'loop-complete' : finish ? 'complete' : 'handoff'}`, {
+      method: 'POST',
+      idempotent: Boolean(executionId),
+      validateBody: (receipt) => receipt?.ok === true && receipt.job_id === jobId && receipt.node_id === nodeId
+        && receipt.submission_id === submissionId
+        && (executionId ? receipt.execution_id === executionId : typeof receipt.execution_id === 'string'),
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+    process.stderr.write(`${complete ? 'Loop completion' : finish ? 'Worker completion' : 'Handoff'} delivered for node '${nodeId}' in job '${jobId}'.\n`);
+    process.stdout.write(`${JSON.stringify(receipt)}\n`);
+  } else {
+    usage();
+  }
+} catch (error) {
+  process.stderr.write(`${error.message}\n`);
+  process.exitCode = 1;
+}
