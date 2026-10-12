@@ -114,6 +114,8 @@ const canonicalProjectRoot = await realpath(projectRoot);
 const maxActiveJobs = parseActiveLimit(process.env.QUEEN_MAX_ACTIVE_JOBS);
 const shutdownGraceMs = parseGraceMs(process.env.QUEEN_SHUTDOWN_GRACE_MS, 10_000);
 const cancelKillGraceMs = parseGraceMs(process.env.QUEEN_CANCEL_KILL_GRACE_MS, 5_000);
+const workerRetries = (() => { const value = Number(process.env.QUEEN_WORKER_RETRIES ?? 1); return Number.isInteger(value) && value >= 0 && value <= 5 ? value : 1; })();
+const workerRetryDelayMs = parseGraceMs(process.env.QUEEN_WORKER_RETRY_DELAY_MS, 3_000);
 await mkdir(dataDir, { recursive: true, mode: 0o700 });
 await chmod(dataDir, 0o700);
 // Single-instance guard: a second service on the same data directory would
@@ -4041,8 +4043,42 @@ async function runJobOwned(jobId, claimedRoot) {
         if (!isFinal && handoffEnabled) return !(typeof result?.handoff === 'string' && result.handoff.trim());
         return !result;
       };
+      // Automatic rerun of a worker whose process failed for a reason unrelated
+      // to its judgement (nonzero exit, provider/transient error, malformed
+      // stream, stall). It continues the captured native session when one
+      // exists, so the worker keeps its context and knows what it already
+      // changed; with no session yet it starts again from the original prompt.
+      // Blocked reports, full time limits, session errors, and cancels are
+      // never rerun.
+      const attempt = async (attemptPrompt, attemptSessionId) => {
+        for (;;) {
+          try { return await invoke(attemptPrompt, attemptSessionId); }
+          catch (error) {
+            const message = String(error?.message || '');
+            const cleanContract = !error?.exit && !error?.code && REPORT_CONTRACT_ERROR.test(message);
+            const category = error?.code || classifyError(message);
+            const rerunnable = !cleanContract && !error?.code && !/could not start|denied actions/i.test(message) && (
+              /stopped as stalled|malformed/i.test(message) || (error?.exit && !error.exit.timedOut)
+              || category === 'transient' || category === 'provider_failure');
+            // A report already staged by this execution keeps the existing rule:
+            // a process failure after it fails the worker rather than inviting a second decision.
+            if (!rerunnable || controlsFor(jobId, executionId).length || (nodeRuns[i].retries || 0) >= workerRetries || jobSelect.get(jobId)?.status !== 'running') throw error;
+            untrackChild(jobId, worker.id);
+            nodeRuns[i].retries = (nodeRuns[i].retries || 0) + 1;
+            persistExecution(jobId, nodeRuns[i]);
+            appendJobEvent(jobId, 'node.retried', { nodeId: worker.id, payload: { execution_id: executionId, attempt: nodeRuns[i].retries, error_category: category } });
+            appendTranscriptEvent(jobId, worker.id, { kind: 'status', role: 'status', content: `Worker attempt failed (${category}); rerunning automatically (${nodeRuns[i].retries} of ${workerRetries}).`, milestone: true, execution_id: executionId });
+            if (workerRetryDelayMs) await new Promise((resolve) => setTimeout(resolve, workerRetryDelayMs));
+            if (jobSelect.get(jobId)?.status !== 'running') throw error;
+            const note = 'Your previous attempt at this execution stopped before it finished, because of a process or provider failure rather than anything in your work. It may have left partial changes in the target directory. Inspect the current state, continue from where it stopped without redoing finished work, and deliver your report exactly as instructed.';
+            const sessionId = nodeRuns[i].session_id;
+            attemptPrompt = sessionId ? note : `${note}\n\n${prompt}`;
+            attemptSessionId = sessionId || resumeSessionId;
+          }
+        }
+      };
       let contractError = null;
-      try { rawResult = await invoke(prompt, resumeSessionId); }
+      try { rawResult = await attempt(prompt, resumeSessionId); }
       catch (error) {
         if (error?.exit || error?.code || !REPORT_CONTRACT_ERROR.test(error?.message || '')) throw error;
         contractError = error;
@@ -4058,7 +4094,7 @@ async function runJobOwned(jobId, claimedRoot) {
               : '`queenctl complete "<summary>"` (or `queenctl complete -f <report-file>`)';
           appendJobEvent(jobId, 'node.nudged', { nodeId: worker.id, payload: { execution_id: executionId } });
           appendTranscriptEvent(jobId, worker.id, { kind: 'status', role: 'status', content: 'Worker finished without delivering its report; reminding it once in the same session.', milestone: true, execution_id: executionId });
-          rawResult = await invoke(`Your previous turn ended without delivering the required report, so nothing has been recorded and your work would be discarded. Do not redo the work. Deliver the report you already prepared now: run ${command}. If you are blocked, run \`queenctl complete --blocked "<reason>"\`. Wait for a successful receipt, then stop.`, sessionId);
+          rawResult = await attempt(`Your previous turn ended without delivering the required report, so nothing has been recorded and your work would be discarded. Do not redo the work. Deliver the report you already prepared now: run ${command}. If you are blocked, run \`queenctl complete --blocked "<reason>"\`. Wait for a successful receipt, then stop.`, sessionId);
         }
       }
     } catch (error) {

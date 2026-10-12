@@ -43,6 +43,14 @@ else if (mode === 'forgets-report') {
   }
   console.log(JSON.stringify({ event: 'result', conversation_id: conversation, result: { status: 'SUCCESS', response: 'ACCEPT: everything checks out.' } }));
 }
+else if (mode === 'flaky' || mode === 'flaky-no-session') {
+  const { existsSync, writeFileSync } = await import('node:fs');
+  const marker = process.env.CAPTURE_DIR + '/flaky-ran';
+  if (mode === 'flaky') console.log(JSON.stringify({ event: 'init', conversation_id: 'conv-flaky' }));
+  if (!existsSync(marker)) { writeFileSync(marker, process.argv.includes('--conversation') ? 'resumed' : 'fresh'); process.exit(7); }
+  appendFileSync(process.env.CAPTURE_DIR + '/second.txt', (process.argv.includes('--conversation') ? 'resumed' : 'fresh') + '|' + (JSON.parse(input.trim()).message.content.includes('## Original work order') ? 'full-prompt' : 'note-only'));
+  console.log(JSON.stringify({ event: 'result', conversation_id: mode === 'flaky' ? 'conv-flaky' : 'c-' + process.pid, result: { status: 'SUCCESS', structured_output: { status: 'completed', result: 'done', handoff: 'h' } } }));
+}
 else if (mode === 'stderr-fail') { process.stderr.write('quota exhausted for model\\n'); process.exit(7); }
 else emit();
 `;
@@ -72,7 +80,7 @@ async function fixture(t) {
       cwd: path.join(root, 'target'),
       env: { ...process.env, QUEEN_PORT: String(port), QUEEN_DATA_DIR: path.join(root, 'state'),
         QUEEN_PROJECT_ROOT: path.join(root, 'target'), QUEEN_AGY_PATH: path.join(root, 'fake-agy.mjs'),
-        CAPTURE_DIR: path.join(root, 'capture'), QUEEN_CANCEL_KILL_GRACE_MS: '500',
+        CAPTURE_DIR: path.join(root, 'capture'), QUEEN_CANCEL_KILL_GRACE_MS: '500', QUEEN_WORKER_RETRY_DELAY_MS: '50',
         QUEENCTL_PATH: path.join(repoRoot, 'src/cli.js'), ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -197,4 +205,32 @@ test('a worker that forgets its report is reminded once in the same session', as
   assert.equal(job?.status, 'succeeded', job?.error);
   assert.equal(job.node_runs[0].result, 'Report delivered after reminder.');
   assert.equal((await fx.workerPids()).length, 2);
+});
+
+test('a worker whose process fails is rerun automatically in its own session', async (t) => {
+  const fx = await fixture(t);
+  const a = await fx.start({ FAKE_MODE: 'flaky' });
+  await a.setWorkflow();
+  const job = await a.terminal((await a.submit()).body.job_id, 8000);
+  assert.equal(job?.status, 'succeeded', job?.error);
+  assert.equal(job.executions[0].retries, 1);
+  assert.equal(await readFile(path.join(fx.root, 'capture', 'second.txt'), 'utf8'), 'resumed|note-only');
+});
+
+test('a failed worker with no session yet is rerun from the original prompt', async (t) => {
+  const fx = await fixture(t);
+  const a = await fx.start({ FAKE_MODE: 'flaky-no-session' });
+  await a.setWorkflow();
+  const job = await a.terminal((await a.submit()).body.job_id, 8000);
+  assert.equal(job?.status, 'succeeded', job?.error);
+  assert.equal(await readFile(path.join(fx.root, 'capture', 'second.txt'), 'utf8'), 'fresh|full-prompt');
+});
+
+test('automatic reruns are bounded', async (t) => {
+  const fx = await fixture(t);
+  const a = await fx.start({ FAKE_MODE: 'stderr-fail' });
+  await a.setWorkflow();
+  const job = await a.terminal((await a.submit()).body.job_id, 8000);
+  assert.equal(job?.status, 'failed');
+  assert.equal((await fx.workerPids()).length, 2, 'one original attempt plus one rerun');
 });
