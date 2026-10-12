@@ -1047,7 +1047,7 @@ function persistDiagnostic(jobId, nodeId, described = {}) {
 // retries are performed in this iteration.
 function classifyError(message) {
   const text = String(message || '');
-  if (/exceeded the .* time limit/i.test(text)) return 'timeout';
+  if (/exceeded the .* time limit|stopped as stalled/i.test(text)) return 'timeout';
   if (/could not start (AGY|Codex|OpenCode)/i.test(text)) return 'startup_failure';
   if (/reported that it could not complete the work/i.test(text)) return 'worker_blocked';
   if (/did not produce a valid handoff|handoff exceeds/i.test(text)) return 'handoff_missing';
@@ -3789,6 +3789,8 @@ function finalizeAfterRunUncertain(jobId, reason) {
   return jobSelect.get(jobId);
 }
 
+// Adapter errors that mean "exited cleanly but the final report was unusable".
+const REPORT_CONTRACT_ERROR = /result contract|not valid JSON|without a final|did not emit a final|final result did not/i;
 function controlsFor(jobId, executionId) {
  return db.prepare('SELECT kind,payload_json FROM worker_controls WHERE job_id = ? AND execution_id = ? ORDER BY rowid').all(jobId,executionId).map(r=>({kind:r.kind,...JSON.parse(r.payload_json)}));
 }
@@ -4007,14 +4009,14 @@ async function runJobOwned(jobId, claimedRoot) {
         const described = {...describeSignal(jobId,worker.id,signal),execution_id:executionId};
         if (described.kind) persistDiagnostic(jobId, worker.id, described);
       };
-      rawResult = await runAdapterWorker(worker.type, {
+      const invoke = (invokePrompt, invokeSessionId) => runAdapterWorker(worker.type, {
         command: getAdapterCommand(worker.type),
         cwd: jobProjectRoot,
         model: worker.model,
         effort: worker.effort || '',
         variant: worker.variant || '',
-        prompt,
-        resumeSessionId,
+        prompt: invokePrompt,
+        resumeSessionId: invokeSessionId,
         getRecordedResult: () => recordedWorkerResult(jobId,executionId,loop?.source === worker.id),
         stderrPath: context.paths.stderr,
         onSession: ({sessionId}) => { nodeRuns[i].session_id=sessionId;persistExecution(jobId,nodeRuns[i]); },
@@ -4028,6 +4030,37 @@ async function runJobOwned(jobId, claimedRoot) {
         onSpawn: (child) => trackChild(jobId,worker.id,child,executionId),
         env: workerEnv,
       });
+      // One same-session reminder when a worker finishes cleanly but never
+      // delivers its report: finished work should not be discarded over a
+      // missed final command. Process failures, time limits, and session
+      // errors are never retried, and a fresh session is never substituted.
+      const isEvaluator = Boolean(loop) && i === loop.source_index;
+      const reportMissing = (result) => {
+        if (controlsFor(jobId, executionId).length) return false;
+        if (isEvaluator) return !result?.loop;
+        if (!isFinal && handoffEnabled) return !(typeof result?.handoff === 'string' && result.handoff.trim());
+        return !result;
+      };
+      let contractError = null;
+      try { rawResult = await invoke(prompt, resumeSessionId); }
+      catch (error) {
+        if (error?.exit || error?.code || !REPORT_CONTRACT_ERROR.test(error?.message || '')) throw error;
+        contractError = error;
+      }
+      if ((contractError || reportMissing(rawResult)) && jobSelect.get(jobId)?.status === 'running') {
+        const sessionId = nodeRuns[i].session_id;
+        if (!sessionId) { if (contractError) throw contractError; }
+        else {
+          untrackChild(jobId, worker.id);
+          const command = isEvaluator
+            ? 'either `queenctl handoff "<repair findings>"` to request another pass, or `queenctl loop complete "<evaluation evidence>"` to accept. Submit exactly one'
+            : !isFinal && handoffEnabled ? '`queenctl handoff "<summary>"` (or `queenctl handoff -f <report-file>`)'
+              : '`queenctl complete "<summary>"` (or `queenctl complete -f <report-file>`)';
+          appendJobEvent(jobId, 'node.nudged', { nodeId: worker.id, payload: { execution_id: executionId } });
+          appendTranscriptEvent(jobId, worker.id, { kind: 'status', role: 'status', content: 'Worker finished without delivering its report; reminding it once in the same session.', milestone: true, execution_id: executionId });
+          rawResult = await invoke(`Your previous turn ended without delivering the required report, so nothing has been recorded and your work would be discarded. Do not redo the work. Deliver the report you already prepared now: run ${command}. If you are blocked, run \`queenctl complete --blocked "<reason>"\`. Wait for a successful receipt, then stop.`, sessionId);
+        }
+      }
     } catch (error) {
       untrackChild(jobId, worker.id);
       // Cancel/interrupt wins the race: the terminal state is already

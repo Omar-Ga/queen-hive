@@ -1,7 +1,7 @@
 import { resolveWorkerCompletion } from './completion.js';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { killProcessTree, superviseWorker } from '../proc.js';
+import { describeStop, killProcessTree, superviseWorker } from '../proc.js';
 import { aggregateUsageSamples } from '../usage.js';
 import { trackSession } from './session.js';
 
@@ -247,7 +247,7 @@ export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, t
     let timedOut = false;
     const session = trackSession({ resumeSessionId, onSession, stop: () => killProcessTree(child, 'SIGTERM') });
     const eventUsage = [];
-    const timeout = superviseWorker(child, { timeoutMs, onTimeout: () => { timedOut = true; }, stderrPath });
+    const timeout = superviseWorker(child, { timeoutMs, onTimeout: (reason) => { timedOut = reason; }, stderrPath });
     child.stdout.setEncoding('utf8');
     // Stderr is untrusted: count bytes for metadata, never forward content.
     child.stderr.on('data', (chunk) => {
@@ -331,7 +331,7 @@ export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, t
         if (fallback) onUsage?.(session.error?.code === 'session_mismatch'
           ? { ...fallback, accounting_scope: 'unknown', identity_consistent: false, trusted: false, complete: false } : fallback);
       }
-      if (timedOut) return reject(withExit(`OpenCode exceeded the ${timeoutLabel} time limit.`, { code: null, signal: null, timedOut: true, stderr_bytes: stderrBytes }));
+      if (timedOut) return reject(withExit(describeStop('OpenCode', timedOut, timeoutLabel), { code: null, signal: null, timedOut: true, stderr_bytes: stderrBytes }));
       if (session.finish()) return reject(session.error);
       if (protocolError) return reject(new Error(protocolError));
       if (streamError) return reject(new Error(`OpenCode reported an error: ${streamError}`));

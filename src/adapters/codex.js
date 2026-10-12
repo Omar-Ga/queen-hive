@@ -1,7 +1,7 @@
 import { resolveWorkerCompletion } from './completion.js';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { killProcessTree, superviseWorker } from '../proc.js';
+import { describeStop, killProcessTree, superviseWorker } from '../proc.js';
 import { aggregateUsageSamples } from '../usage.js';
 import { trackSession } from './session.js';
 
@@ -126,7 +126,7 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
     const MAX_CODEX_EVENT_LINE = 1_000_000;
     let stderrBytes = 0;
     let timedOut = false;
-    const timeout = superviseWorker(child, { timeoutMs, onTimeout: () => { timedOut = true; }, stderrPath });
+    const timeout = superviseWorker(child, { timeoutMs, onTimeout: (reason) => { timedOut = reason; }, stderrPath });
     const consumeLine = (line) => {
       if (!line.trim()) return;
       if (Buffer.byteLength(line) > MAX_CODEX_EVENT_LINE) { protocolError = 'Codex emitted an oversized JSON event.'; return; }
@@ -216,7 +216,7 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
         return error;
       };
       if (lineBuffer.trim()) consumeLine(lineBuffer);
-      if (timedOut) return fail(withExit(`Codex exceeded the ${timeoutLabel} time limit.`, { code: null, signal: null, timedOut: true, stderr_bytes: stderrBytes }));
+      if (timedOut) return fail(withExit(describeStop('Codex', timedOut, timeoutLabel), { code: null, signal: null, timedOut: true, stderr_bytes: stderrBytes }));
       if (session.finish()) return fail(session.error);
       if (code !== 0) return fail(withExit(`Codex exited with code ${code ?? signal ?? 'unknown'}`, { code, signal: signal || null, timedOut: false, stderr_bytes: stderrBytes }));
       if (protocolError) return fail(new Error(protocolError));

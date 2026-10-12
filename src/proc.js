@@ -65,6 +65,13 @@ const TIMEOUT_KILL_GRACE_MS = (() => {
   return Number.isFinite(value) && value >= 0 ? value : 5_000;
 })();
 const EXIT_DRAIN_GRACE_MS = 2_000;
+const WORKER_IDLE_TIMEOUT_MS = (() => {
+  const value = Number(process.env.QUEEN_WORKER_IDLE_TIMEOUT_MS);
+  return Number.isFinite(value) && value >= 0 ? value : 10 * 60_000;
+})();
+export const describeStop = (label, reason, timeoutLabel) => (reason === 'idle'
+  ? `${label} produced no output for ${Math.round(WORKER_IDLE_TIMEOUT_MS / 1000)}s and was stopped as stalled.`
+  : `${label} exceeded the ${timeoutLabel} time limit.`);
 const MAX_STDERR_LOG_BYTES = 1_000_000;
 
 // Shared worker supervision for every adapter.
@@ -88,12 +95,28 @@ export function superviseWorker(child, { timeoutMs, onTimeout, stderrPath = null
   };
   const releasePipes = () => { try { child.stdout?.destroy(); } catch {} try { child.stderr?.destroy(); } catch {} };
   let drainTimer = null;
-  const timeoutTimer = setTimeout(() => {
-    onTimeout?.();
+  let stopped = false;
+  const stop = (reason) => {
+    if (stopped) return;
+    stopped = true;
+    onTimeout?.(reason);
     signalTree('SIGTERM');
     const killTimer = setTimeout(() => { signalTree('SIGKILL'); releasePipes(); }, TIMEOUT_KILL_GRACE_MS);
     killTimer.unref?.();
-  }, timeoutMs);
+  };
+  const timeoutTimer = setTimeout(() => stop('limit'), timeoutMs);
+  // Stall watchdog: a worker that emits nothing at all on stdout or stderr
+  // for the idle window is stopped instead of holding the job until the
+  // full time limit. QUEEN_WORKER_IDLE_TIMEOUT_MS=0 disables it.
+  let idleTimer = null;
+  const touch = () => {
+    if (!WORKER_IDLE_TIMEOUT_MS || stopped) return;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => stop('idle'), WORKER_IDLE_TIMEOUT_MS);
+  };
+  child.stdout?.on('data', touch);
+  child.stderr?.on('data', touch);
+  touch();
   child.once('exit', () => { drainTimer = setTimeout(releasePipes, EXIT_DRAIN_GRACE_MS); });
 
   let log = null;
@@ -113,6 +136,7 @@ export function superviseWorker(child, { timeoutMs, onTimeout, stderrPath = null
   }
   const clear = () => {
     clearTimeout(timeoutTimer);
+    clearTimeout(idleTimer);
     if (drainTimer) clearTimeout(drainTimer);
     try { log?.end(); } catch {}
   };

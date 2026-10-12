@@ -33,6 +33,16 @@ else if (mode === 'hold-stdout') {
   appendFileSync(process.env.CAPTURE_DIR + '/pids.txt', child.pid + '\\n');
   child.unref(); emit(); process.exit(0);
 } else if (mode === 'ignore-term') { process.on('SIGTERM', () => {}); await sleep(seconds * 1000); emit(); }
+else if (mode === 'silent') { await sleep(seconds * 1000); emit(); }
+else if (mode === 'forgets-report') {
+  const conversation = 'conv-fixed';
+  console.log(JSON.stringify({ event: 'init', conversation_id: conversation }));
+  if (process.argv.includes('--conversation')) {
+    const { execFileSync } = await import('node:child_process');
+    execFileSync(process.execPath, [process.env.QUEENCTL_PATH, 'complete', 'Report delivered after reminder.'], { env: process.env, stdio: 'ignore' });
+  }
+  console.log(JSON.stringify({ event: 'result', conversation_id: conversation, result: { status: 'SUCCESS', response: 'ACCEPT: everything checks out.' } }));
+}
 else if (mode === 'stderr-fail') { process.stderr.write('quota exhausted for model\\n'); process.exit(7); }
 else emit();
 `;
@@ -62,7 +72,8 @@ async function fixture(t) {
       cwd: path.join(root, 'target'),
       env: { ...process.env, QUEEN_PORT: String(port), QUEEN_DATA_DIR: path.join(root, 'state'),
         QUEEN_PROJECT_ROOT: path.join(root, 'target'), QUEEN_AGY_PATH: path.join(root, 'fake-agy.mjs'),
-        CAPTURE_DIR: path.join(root, 'capture'), QUEEN_CANCEL_KILL_GRACE_MS: '500', ...env },
+        CAPTURE_DIR: path.join(root, 'capture'), QUEEN_CANCEL_KILL_GRACE_MS: '500',
+        QUEENCTL_PATH: path.join(repoRoot, 'src/cli.js'), ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     procs.push(proc);
@@ -167,4 +178,23 @@ test('a rejected submission leaves no job folder behind', async (t) => {
   await rm(skillDir, { recursive: true, force: true });
   assert.equal((await a.submit()).status, 400);
   assert.deepEqual(await until(async () => { const dirs = await readdir(path.join(fx.root, 'state', 'jobs')).catch(() => []); return dirs.length ? null : []; }, 2000), []);
+});
+
+test('a worker that emits nothing is stopped as stalled before the time limit', async (t) => {
+  const fx = await fixture(t);
+  const a = await fx.start({ FAKE_MODE: 'silent', FAKE_SECONDS: '30', QUEEN_WORKER_IDLE_TIMEOUT_MS: '1000' });
+  await a.setWorkflow();
+  const job = await a.terminal((await a.submit()).body.job_id, 6000);
+  assert.equal(job?.status, 'failed');
+  assert.match(job.error, /stopped as stalled/);
+});
+
+test('a worker that forgets its report is reminded once in the same session', async (t) => {
+  const fx = await fixture(t);
+  const a = await fx.start({ FAKE_MODE: 'forgets-report' });
+  await a.setWorkflow();
+  const job = await a.terminal((await a.submit()).body.job_id, 8000);
+  assert.equal(job?.status, 'succeeded', job?.error);
+  assert.equal(job.node_runs[0].result, 'Report delivered after reminder.');
+  assert.equal((await fx.workerPids()).length, 2);
 });

@@ -1,7 +1,7 @@
 import { resolveWorkerCompletion } from './completion.js';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { killProcessTree, superviseWorker } from '../proc.js';
+import { describeStop, killProcessTree, superviseWorker } from '../proc.js';
 import { aggregateUsageSamples } from '../usage.js';
 import { trackSession } from './session.js';
 
@@ -135,7 +135,7 @@ export function runAgy({ command, cwd, model, effort, prompt, schemaPath, timeou
     const session = trackSession({ resumeSessionId, onSession, stop: () => killProcessTree(child, 'SIGTERM') });
     let usageValue = null;
     const stepUsageSamples = [];
-    const timeout = superviseWorker(child, { timeoutMs, onTimeout: () => { timedOut = true; }, stderrPath });
+    const timeout = superviseWorker(child, { timeoutMs, onTimeout: (reason) => { timedOut = reason; }, stderrPath });
     child.stdout.setEncoding('utf8');
     // Process output is untrusted: count bytes for metadata, never forward content.
     child.stderr.on('data', (chunk) => { stderrBytes += Buffer.byteLength(chunk); });
@@ -218,7 +218,7 @@ export function runAgy({ command, cwd, model, effort, prompt, schemaPath, timeou
       }
       if (usage) onUsage?.(session.error?.code === 'session_mismatch'
         ? { ...usage, accounting_scope: 'unknown', identity_consistent: false, trusted: false, complete: false } : usage);
-      if (timedOut) return reject(withExit(`AGY exceeded the ${timeoutLabel} time limit.`, { code: null, signal: null, timedOut: true, stderr_bytes: stderrBytes }));
+      if (timedOut) return reject(withExit(describeStop('AGY', timedOut, timeoutLabel), { code: null, signal: null, timedOut: true, stderr_bytes: stderrBytes }));
       if (session.finish()) return reject(session.error);
       if (protocolError) return reject(new Error(protocolError));
       if (code !== 0) return reject(withExit(`AGY exited with code ${code ?? signal ?? 'unknown'}`, { code, signal: signal || null, timedOut: false, stderr_bytes: stderrBytes }));
