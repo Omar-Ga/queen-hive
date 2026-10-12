@@ -36,6 +36,22 @@ do not overwrite them with an old draft. Worker fields include adapter
 `context_sources` for additional upstream handoffs. The enabled immediate
 predecessor is included automatically.
 
+### Shipped workflows
+
+Ready-made workflows live in `workflows/` in the Queen repository. Install one
+with `queenctl workflow create <repo>/workflows/<file>.json`, then adjust models
+to what `queenctl models` reports.
+
+- `code-review-loop.json` — **Code + review loop**, the general coding default.
+  A Coder implements the work order; a Reviewer builds a checklist from the work
+  order, verifies each item with its own probes, audits the changed code, and
+  either accepts or returns every blocking finding at once (up to four passes).
+  The Reviewer accepts against the work order alone, so write one that it can
+  check: numbered requirements that are each verifiable, a `Verification`
+  section naming the commands that must pass, and a `Constraints` section for
+  prohibitions. Anything left unstated is the Coder's choice and will be
+  accepted if reasonable.
+
 Forward edges form a linear chain. One optional backward edge has
 `kind: "loop"`, `criteria`, `max_passes` (default three total passes), and
 optional `acceptance_checks`. Its source evaluates acceptance; its target

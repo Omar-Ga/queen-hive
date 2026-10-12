@@ -85,6 +85,8 @@ queenctl execution <job-id> <execution-id>
 
 Creation JSON is a workflow object. Update JSON contains `workflow` and `expected_version` from the inspected workflow. Conflicts return HTTP 409; reread and reconcile instead of overwriting another edit. Jobs keep their submitted configuration even when the workflow changes.
 
+Ready-made workflows are kept in `workflows/`. `queenctl workflow create workflows/code-review-loop.json` installs the general coding default: a Coder and a Reviewer joined by a repair loop of up to four passes. It carries no project-specific checks; name the commands that must pass in the work order's `Verification` section.
+
 CLI reads and idempotent submissions/control commands retry transient network failures with bounded requests. Receipt validation prevents ambiguous responses from being reported as acceptance. Monitoring exhaustion reports the same job ID and uncertainty; it does not stop the service or submit another job. Resume monitoring with `queenctl wait <job-id>`.
 
 Use `queenctl wait <job-id> --quiet` to suppress progress messages while waiting and receive a compact terminal JSON receipt: status, a summary limited to 2,000 characters, app/shared workspace paths, and final execution evidence paths. Full reports remain in the job folder. Monitoring errors remain visible and failed jobs exit nonzero. Ordinary `wait` and `status` retain full JSON details; use `execution` for exact prompts and pass reports. The service stores the result; the Queen reads it through these commands.
