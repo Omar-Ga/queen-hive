@@ -1,0 +1,14 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+const root = new URL('..', import.meta.url);
+test('reports paid rows in cents with deterministic customer totals', () => {
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'csv-task-')); const file=path.join(dir,'sales.csv');
+ fs.writeFileSync(file,'date,customer,amount,status\n2025-01-01,Ada,1.25,paid\n2025-01-02,Bob,2.00,void\n');
+ const r=spawnSync(process.execPath,[new URL('../report.js',import.meta.url).pathname,file],{encoding:'utf8'});
+ assert.equal(r.status,0); assert.deepEqual(JSON.parse(r.stdout),{totalCents:125,paidCount:1,customers:[{name:'Ada',totalCents:125,paidCount:1}]});
+ fs.rmSync(dir,{recursive:true,force:true});
+});

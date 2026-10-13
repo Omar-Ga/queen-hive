@@ -1,45 +1,51 @@
-# Queen-Worker MVP Project Rules
+# AGENTS.md
 
-## Start here
+## Commands
 
-- Read `coding-agent-orchestration-concept.md` before making product or architecture decisions.
-- Treat `docs/orchestration-contract.md` as the authoritative bootstrap contract.
-- Read `ROADMAP.md` for completed milestones, the ordered backlog, and open decisions before choosing the next task.
-- This repository contains a discovery-only executable vertical slice: a local Node service with a lightweight browser GUI, `queenctl`, one active discovery workflow, and the `agy` adapter. The implementation workflow and workflow editor do not exist yet; never claim or imply that they do.
+- `npm install`
+- `npm run dev` — UI + API together on `127.0.0.1:4174` (`--dev` serves `ui/` via Vite middleware at `/`).
+- `npm start` — serves `dist/` + API; always run `npm run build` first (`vite build ui --outDir ../dist --emptyOutDir`).
+- `npm test` — `node --test` (fast, fake AGY/Codex CLIs, no model quota).
+- Single test: `node --test --test-name-pattern="<substring>"`.
+- `npm run benchmark:skills` — disposable gate running real AGY/Codex trials; costs quota, takes minutes, writes fresh `/tmp/queen-slice5-*`. Never run by default.
+- `queenctl`: `npm link` once, or `node src/cli.js`. `submit` returns an acceptance receipt on stdout immediately (does not wait); `wait` / `status` print the terminal result (`succeeded`/`failed`/`canceled`/`interrupted`); `cancel <job-id> [--reason <text>]` stops queued work or terminates the active worker process tree.
+- No lint, typecheck, formatter, tsconfig, or CI. `npm test` + `npm run build` are the checks.
 
-## The queen
+## Runtime and state
 
-- The queen is the interactive subscription app the user is operating. ChatGPT is the first test queen; Antigravity is planned later.
-- The user chooses the queen product and model in that app's UI. This repository must not select, pin, or recommend a queen model as a runtime invariant.
-- The queen reasons with the user, produces a structured work order, submits it through `queenctl`, and judges the returned evidence.
-- The queen must not invoke `agy` directly. It must not substitute native subagents for workers managed by the orchestration app.
-- A work order must contain the headings `Objective`, `Acceptance Criteria`, `Constraints`, and `Context / Artifacts` defined by the orchestration contract.
+- Entrypoints: `src/service.js` (HTTP + job runner), `src/cli.js` (`queenctl`), `src/adapters/*.js` (CLI flags live here only), `ui/src/App.tsx` + `ui/src/state/store.ts`.
+- One process serves API under `/v1/` and the UI at `/` (Vite middleware with `--dev`, `dist/` fallback otherwise; `dist/` is gitignored, never hand-edit).
+- Env: `QUEEN_PORT` (4174), `QUEEN_DATA_DIR` (`~/.local/state/queen-worker`), `QUEEN_PROJECT_ROOT` (default target for UI and clients that omit one), `QUEEN_AGY_PATH` / `QUEEN_CODEX_PATH` / `QUEEN_OPENCODE_PATH` (`agy` / `codex` / `opencode` on `PATH`), `QUEEN_PRINT_TIMEOUT` (`30m`, format `Ns|Nm|Nh`), `QUEEN_MAX_ACTIVE_JOBS` (`2`, 0-16), `QUEEN_SHUTDOWN_GRACE_MS` (10000), `QUEEN_CANCEL_KILL_GRACE_MS` (5000), `QUEEN_TOKEN` (overrides token file).
+- Auth: token file `$QUEEN_DATA_DIR/service.token`; CLI reads the same file, browsers use the `GET /v1/session` cookie. Keep `QUEEN_DATA_DIR` outside every submit target or submission 400s.
+- `QUEEN_DATA_DIR` layout: `queen.sqlite` (WAL), `workers/<workflow-id>/<worker-id>/manifest.json` (authoritative worker config: name, adapter, model, instructions, `ending_prompt`, skill IDs; same worker ID in different workflows is independent), `warehouse/skills/<skill-id>/`, `jobs/<job-id>/snapshot/{workers,skills}/`. Workflows live in the `workflows` settings key (`{defaultId, workflows}`); topology + canvas positions live per workflow there; everything else about a worker lives in its scoped manifest. Jobs carry frozen `workflow_id`/`workflow_name`.
+- Dispatcher: at most `QUEEN_MAX_ACTIVE_JOBS` active jobs and one active job per canonical `project_root`, admitted in submission order while skipping locked targets. Restart keeps `queued` jobs (they resume) and marks `running` jobs `interrupted` with an uncertainty reason; never auto-replays a worker that may have edited files. `cancel` stops future work only — partial edits may remain.
+- Tests spawn the service on a random port with fake `agy` / `codex` shims (`QUEEN_AGY_PATH` / `QUEEN_CODEX_PATH`), temp `QUEEN_DATA_DIR` + `QUEEN_PROJECT_ROOT`, and `QUEENCTL_PATH=src/cli.js`; follow the `test/service.test.js` fixtures when adding coverage.
 
-## The orchestration boundary
+## Submitting and running jobs
 
-- The user activates one workflow for the project in the GUI. The queen submits a work order without selecting or reconstructing that workflow.
-- The app owns durable jobs, node execution, worker prompt assembly, permissions, Git worktrees, logs, results, and cleanup.
-- Only the user may accept an implementation worktree in the MVP. Do not design automatic merging or queen-initiated acceptance into the bootstrap behavior.
-- Full worker transcripts remain app-side. The queen receives a concise JSON result with evidence and artifact references.
+- Run `queenctl submit <work-order.md>` from the intended target directory: cwd (realpath) becomes `project_root`; the work-order file itself may live elsewhere (Queen rules keep it outside the target). Work order must be non-empty.
+- Receipt (stdout JSON): `job_id`, `submission_id`, `status`, `project_root` (+ `idempotent_replay`); progress hints go to stderr. Receipt identities are checked before delivery is reported. `queenctl wait <job-id>` / `status <job-id>` print terminal JSON with `result`, `error`, `node_runs`, `executions`, and loop state. Read/idempotent-delivery retries are bounded; exhausted monitoring retains the job ID and never cancels work or resubmits it.
+- Retry idempotency: `--submission-id <id>` replays only with byte-identical work-order text AND same target AND same workflow selection; anything else is HTTP 409. Never reuse IDs across different text/targets/workflows.
+- Submit snapshots the selected workflow's chain + assigned skills into `jobs/<job-id>/snapshot/` and freezes `workflow_id`/`workflow_name` on the job; later canvas/warehouse edits, renames, or deletion never affect running jobs. Submit 400s on an empty/invalid chain, an unknown `--workflow <name-or-id>`, or a missing assigned skill. Omit `--workflow` to run the default.
+- Forward connections form a single linear sequence: no branches, joins, cycles, self-loops, disconnected nodes, or edges on a lone worker. One additional backward edge is allowed with `kind: "loop"`, nonempty `criteria`, positive safe-integer `max_passes` (default 3 total passes), and optional `acceptance_checks`. Chain order, not canvas positions, defines direction. The inclusive body repeats with per-worker native sessions; prefix runs once and suffix runs only after acceptance. Limits, missing sessions, and unknown checks fail visibly; no fresh-session fallback. Worker/skill IDs must match `/^[a-zA-Z0-9_-]+$/` (≤100 chars); instructions and handoffs cap at 20,000 chars.
+- Workflow updates accept `{workflow, expected_version}` and reject stale versions with 409 before writing. New UI/CLI updates carry the inspected version; loop updates require it. Legacy unversioned simple-chain clients remain supported. Configuration mutations and job snapshots are serialized.
+- `queenctl workflow show/create/update`, `adapters`, and `models` expose configuration/discovery. Create takes a workflow JSON file; update takes `{workflow,expected_version}`. `executions <job-id>` and `execution <job-id> <execution-id>` inspect exact passes and prompts.
 
-## Locked worker test configuration
+## Worker execution contract
 
-- Every headless worker run uses `agy` with model `gemini-3.8-flash-low` and reasoning effort `low`.
-- Never silently fall back to another worker model or effort. Report unavailability as a failed job.
-- Start a fresh `agy` conversation and project association for every workflow node by passing `--new-project`. Do not use `--continue` or `--conversation`.
-- Never use `--dangerously-skip-permissions`.
-- Discovery is read-only. Implementation runs in a dedicated Git worktree created from `HEAD`, with at most one implementation worker active at a time.
-- Worker instructions live in `worker-profiles/` and are loaded explicitly by the future app. Do not load or advertise them to the queen as general instructions.
+- First invocations receive the unchanged original work order, enabled immediate predecessor handoff, and selected **additional** upstream handoffs from worker `context_sources` (default `[]`). Repair targets also receive the exact evaluator feedback. Sources are pinned to successful execution IDs before invocation and deduplicated; missing/disabled selected sources fail. Resumed prompts carry updated findings and references to the frozen brief/instructions rather than full history.
+- Durable shared context lives in `jobs/<job-id>/snapshot/work-order.md` and `executions/<execution-id>/{prompt.md,context.json,output/,result.md,handoff.md}`. Backend publishes result/handoff after successful validation. Workers know `QUEEN_JOB_DIR`, `QUEEN_EXECUTION_ID`, and their own `QUEEN_OUTPUT_DIR`. Supporting evidence goes in that output directory and is referenced in handoffs. Files never trigger execution; ownership is prompt-level. Handoffs ≤2,000 characters are inline; larger handoffs include a labelled excerpt and explicit complete-file instructions.
+- Handoff content follows `handoff_prompt` (empty uses the built-in template). Non-final enabled handoffs remain mandatory except explicit evaluator repair decisions supply their own feedback. Final handoffs are optional. `queenctl handoff`/`-f` uses injected job/node/execution scope; legacy execution-less delivery works only for the current simple-chain worker. Controls include an idempotent `submission_id`; stale/conflicting controls return 409.
+- Assigned skills are metadata only (name, description, snapshot `SKILL.md` path); bodies are never inlined — workers must read every assigned `SKILL.md` on demand and apply only relevant ones. An unreadable skill path fails the run visibly.
+- Workflow workers use CLI-authoritative reports: `queenctl handoff` completes and forwards ordinary work (requests repair for evaluators), `queenctl complete` submits a final summary, `queenctl complete --blocked` stops visibly, and `queenctl loop complete` requests acceptance with evidence and suffix guidance. All support `-f`; new completion requires execution scope. Reports are staged until worker/process/session success. Final chat may be prose; AGY/Codex omit assistant-output schema flags on these executions. Legacy `{status: "completed"|"blocked", result: non-empty, handoff, loop?}` remains a fallback when no CLI report exists; after-run workers retain that contract. Explicit blocked results and contradictory decisions still fail. Failed loop checks produce repair feedback; unknown checks stop. Configured final checks gate success and after-run scheduling. `wait --quiet` returns a compact receipt with evidence paths; ordinary wait/status preserve full details.
+- Adapter defaults/flags (don't mix CLIs): AGY default `gemini-3.8-flash-low`, `--mode accept-edits` + stream-json I/O + schema; optional native effort `low|medium|high|xhigh|max`, unspecified remains unset. Codex default `gpt-6-luna`, `exec --skip-git-repo-check --sandbox danger-full-access` + medium effort, no `--ephemeral`. OpenCode uses selected `provider/model` with `run --format json --auto` and stdin. Resume explicit IDs with Codex `exec resume`, AGY `--conversation`, and OpenCode `--session`, never most-recent selectors. Session identity callbacks are independent of usage. Only execution-qualified usage contributes to summed totals; missing usage stays unknown and session exports are not counted twice. Skill/output isolation is prompt-level under unrestricted worker access.
 
-## Current development commands
+## Skills: Queen vs worker
 
-- Use the repo-local `delegate-discovery` skill when the user asks the queen to delegate a read-only repository investigation through the app.
-- Start the local service with `npm run service`.
-- Open the one-time GUI URL printed by the service. The GUI targets the Git project from which the service was launched.
-- Submit from a target repository with `queenctl submit <work-order.md>` after linking the package, or use `npm run queenctl -- submit <work-order.md>` from this repository during development.
-- Run dependency-free tests with `npm test`. The live `agy` test is opt-in through `npm run test:live` because it consumes external model quota.
+- `skills/queen/SKILL.md` is the portable Queen profile: user-directed research/planning, workflow inspection/configuration, submission, and optional watching/result verification. Honor existing user authorization and clarify material unresolved decisions. Queen does not edit target code or call worker CLIs directly; service routing owns handoffs and loops. Terminal access is required; nonterminal chat connectors are deferred.
+- Warehouse worker skills are task knowledge: folders with `SKILL.md` (frontmatter `name` + `description`) imported via UI, assigned per worker, snapshotted per job. Import rejects symlinks (recursive), self-imports from the warehouse, and name collisions, and publishes atomically via staging — a failed import leaves nothing behind. The UI folder picker needs zenity/kdialog + `DISPLAY`; headless, use path import/upload instead.
 
 ## Change discipline
 
-- Keep the concept, this file, the orchestration contract, and affected worker profiles consistent when an invariant changes.
-- Prefer the smallest implementation that proves the current milestone. Do not add deferred GUI, routing, session-continuation, merge, or model-selection behavior early.
+- Don't restore the deleted read-only DAG milestone, turn counters, periodic triggers, content-addressed warehouse, or AGY-specific runtime assumptions unless asked.
+- Don't invent architecture/roadmap ahead of the user's product description; smallest implementation that proves the next agreed behavior.
