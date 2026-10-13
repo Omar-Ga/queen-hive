@@ -1,0 +1,22 @@
+{
+  "id": "code-review",
+  "name": "Code + review",
+  "summary": "A Coder implements the work order; a Reviewer verifies it independently and sends back anything wrong until it is accepted.",
+  "when_to_use": "The general default for a well-specified change in a codebase the work order already describes.",
+  "workers": [
+    {
+      "id": "coder",
+      "agent": "coder"
+    },
+    {
+      "id": "reviewer",
+      "agent": "reviewer"
+    }
+  ],
+  "loop": {
+    "from": "reviewer",
+    "to": "coder",
+    "max_passes": 4,
+    "criteria": "Every requirement, constraint and prohibition in the work order is met, as shown by the reviewer's own checks rather than by the implementer's tests or handoff. The project's verification commands pass. The change is limited to what the work order asks for, follows the conventions of the surrounding code, and is free of duplicated logic, dead code and debugging leftovers."
+  }
+}

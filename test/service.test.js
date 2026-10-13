@@ -1879,17 +1879,23 @@ test('OpenCode node persists its provider/model ID and runs in a mixed chain usi
   assert.match(execution.prompt, /AGY-HANDOFF-PAYLOAD/);
 });
 
-test('OpenCode workers cannot be saved without a selected or manually entered model ID', async (t) => {
+test('a worker without a model can be saved as a draft but the workflow cannot be submitted', async (t) => {
   const fx = await fixture(t);
-  const { response, body } = await fx.request('/v1/gui/workflow', {
+  const saved = await fx.request('/v1/gui/workflow', {
     method: 'PUT', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ workflow: {
       id: 'workflow-opencode-no-model', name: 'Missing model', version: 1, active: true,
       nodes: [{ id: 'worker', name: 'OpenCode worker', type: 'opencode', model: '', instructions: 'Work.' }], edges: [],
     } }),
   });
+  assert.equal(saved.response.status, 200);
+  assert.deepEqual(saved.body.workflow.missing_models, ['worker']);
+  const { response, body } = await fx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ work_order: 'Do it.' }),
+  });
   assert.equal(response.status, 400);
-  assert.match(body.error, /must specify a model ID/i);
+  assert.match(body.error, /cannot run yet: choose a model for 'OpenCode worker' \(worker\)/);
+  assert.deepEqual(body.missing_models, ['worker']);
 });
 
 test('OpenCode Auto thinking level omits the variant flag', async (t) => {

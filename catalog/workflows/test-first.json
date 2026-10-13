@@ -1,0 +1,29 @@
+{
+  "id": "test-first",
+  "name": "Test first",
+  "summary": "A Test writer turns the work order into tests before any implementation; the Coder makes them pass; the Reviewer verifies.",
+  "when_to_use": "A feature with precise rules, where tests written by someone other than the implementer are worth the extra step.",
+  "workers": [
+    {
+      "id": "test-writer",
+      "agent": "test-writer"
+    },
+    {
+      "id": "coder",
+      "agent": "coder"
+    },
+    {
+      "id": "reviewer",
+      "agent": "reviewer",
+      "context_sources": [
+        "test-writer"
+      ]
+    }
+  ],
+  "loop": {
+    "from": "reviewer",
+    "to": "coder",
+    "max_passes": 4,
+    "criteria": "The tests written from the work order pass without having been weakened, skipped or deleted. Every requirement, constraint and prohibition in the work order is met, as shown by the reviewer's own checks rather than by the implementer's tests or handoff. The project's verification commands pass. The change is limited to what the work order asks for, follows the conventions of the surrounding code, and is free of duplicated logic, dead code and debugging leftovers."
+  }
+}

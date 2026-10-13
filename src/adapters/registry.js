@@ -45,7 +45,9 @@ export function getDefaultModel(type) {
 // Shared worker-option validation. Returns an error string or null.
 // Unknown types are rejected here; callers preserve stored values on read
 // paths and only reject on save/submit paths.
-export function validateWorkerConfig(worker) {
+// `modelOptional` lets a workflow be saved before its models are chosen;
+// submission always validates with the model required.
+export function validateWorkerConfig(worker, options = {}) {
   const name = worker?.name || 'Worker';
   const adapter = getAdapter(worker?.type);
   if (!adapter) {
@@ -54,6 +56,7 @@ export function validateWorkerConfig(worker) {
   return adapter.validate(
     { model: worker?.model, effort: worker?.effort, variant: worker?.variant },
     name,
+    options,
   );
 }
 

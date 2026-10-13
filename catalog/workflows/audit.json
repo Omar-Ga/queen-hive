@@ -1,0 +1,12 @@
+{
+  "id": "audit",
+  "name": "Audit",
+  "summary": "An Auditor alone reviews existing code or an existing change and reports ranked, confirmed findings. Nothing is changed.",
+  "when_to_use": "Checking a diff, a branch or a risky area that was written elsewhere.",
+  "workers": [
+    {
+      "id": "auditor",
+      "agent": "auditor"
+    }
+  ]
+}

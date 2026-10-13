@@ -74,18 +74,36 @@ Accepted controls are staged until the native worker process succeeds. Provider 
 
 ```sh
 queenctl workflows
-queenctl workflow show <id-or-name>
+queenctl workflow show <id-or-name> [--brief]
 queenctl workflow create <workflow.json>
 queenctl workflow update <id-or-name> <update.json>
+queenctl workflow validate <workflow.json>
+queenctl workflow preview <id-or-name> <worker>
+queenctl workflow rename|default|delete <id-or-name>
 queenctl adapters
 queenctl models --adapter agy
+queenctl skills
+queenctl jobs
 queenctl executions <job-id>
 queenctl execution <job-id> <execution-id>
 ```
 
 Creation JSON is a workflow object. Update JSON contains `workflow` and `expected_version` from the inspected workflow. Conflicts return HTTP 409; reread and reconcile instead of overwriting another edit. Jobs keep their submitted configuration even when the workflow changes.
 
-Ready-made workflows are kept in `workflows/`. `queenctl workflow create workflows/code-review-loop.json` installs the general coding default: a Coder and a Reviewer joined by a repair loop of up to four passes. It carries no project-specific checks; name the commands that must pass in the work order's `Verification` section.
+## Ready-made agents and workflows
+
+The service ships a catalog of template agents (Coder, Reviewer, Scout, Bug reproducer, Test writer, Auditor, Reporter, Memory keeper) and workflow templates built from them (`code-review`, `scout-code-review`, `bug-fix`, `test-first`, `investigate`, `audit`).
+
+```sh
+queenctl templates
+queenctl agents
+queenctl workflow create --from code-review --model agy:gemini-3.8-flash-medium --model reviewer=agy:gemini-3.8-flash-high
+queenctl workflow add "Code + review" reporter --model agy:gemini-3.8-flash-low
+queenctl workflow set "Code + review" coder model=codex:gpt-6-luna@high
+queenctl workflow show "Code + review" --brief
+```
+
+Templates carry no model. A workflow with a worker that has no model is saved as a draft and cannot be submitted until one is chosen. Using a template copies it into an ordinary workflow you own. Templates carry no project-specific checks; name the commands that must pass in the work order's `Verification` section.
 
 CLI reads and idempotent submissions/control commands retry transient network failures with bounded requests. Receipt validation prevents ambiguous responses from being reported as acceptance. Monitoring exhaustion reports the same job ID and uncertainty; it does not stop the service or submit another job. Resume monitoring with `queenctl wait <job-id>`.
 

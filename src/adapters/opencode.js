@@ -80,11 +80,12 @@ export function opencodeMetadata() {
   };
 }
 
-export function validateOpenCodeWorker({ model, effort, variant } = {}, workerName = 'Worker') {
-  if (typeof model !== 'string' || !model.trim()) {
+export function validateOpenCodeWorker({ model, effort, variant } = {}, workerName = 'Worker', { modelOptional = false } = {}) {
+  const blankModel = typeof model !== 'string' || !model.trim();
+  if (blankModel && !(modelOptional && (model === undefined || model === null || typeof model === 'string'))) {
     return `Worker '${workerName}' must specify a model ID.`;
   }
-  if (!/^[^/]+\/.+$/.test(model.trim())) {
+  if (!blankModel && !/^[^/]+\/.+$/.test(model.trim())) {
     return `Worker '${workerName}' must specify an OpenCode model as provider/model.`;
   }
   if (effort !== undefined && effort !== null && String(effort).trim() !== '') {

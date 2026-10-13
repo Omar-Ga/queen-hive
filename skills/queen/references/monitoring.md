@@ -1,0 +1,82 @@
+# Following a job and reading its result
+
+```sh
+queenctl jobs [--status <status>] [--limit <n>]  # recent jobs: find one you lost track of
+queenctl wait <job-id> --quiet                   # block until finished; compact receipt
+queenctl status <job-id>                         # full state now, without waiting
+queenctl summary <job-id>
+queenctl acceptance <job-id>                     # machine check results
+queenctl executions <job-id>                     # every pass of every worker
+queenctl execution <job-id> <execution-id>       # one pass: prompt, result, usage, paths
+queenctl events <job-id> [--after <seq>]         # timeline
+queenctl cancel <job-id> --reason <text>
+```
+
+## Reading cheaply
+
+`wait --quiet` returns status, a summary of at most 2,000 characters, the
+target and job folder paths, and the final execution's evidence paths. Start
+there. A truncated summary is marked `result_truncated`; the complete report is
+in the job folder.
+
+The job folder holds everything, as files you can read selectively:
+
+```
+<workspace_path>/snapshot/work-order.md
+<workspace_path>/executions/<execution-id>/prompt.md     what the worker was told
+<workspace_path>/executions/<execution-id>/result.md     its report
+<workspace_path>/executions/<execution-id>/handoff.md    what it passed on
+<workspace_path>/executions/<execution-id>/output/       its own evidence: checklists, probes, logs
+<workspace_path>/executions/<execution-id>/stderr.log    its CLI's error output
+```
+
+Read the final evaluator's report first. Open its checklist or probes only when
+you doubt a specific claim. For the change itself, `git diff --stat` and a
+targeted `git diff` in the target cost far less than reading files whole.
+
+## Terminal states
+
+| Status | Meaning | What to do |
+|---|---|---|
+| `succeeded` | The chain finished, the loop (if any) was accepted, and checks passed | Verify what matters, then report |
+| `failed` | A worker, the loop or a check stopped the job | Read `error`; see below |
+| `canceled` | Someone canceled it | Partial edits may remain in the target |
+| `interrupted` | The service restarted mid-job | A worker may have edited files. Inspect the target before resubmitting |
+
+A job never restarts itself after `failed`, `canceled` or `interrupted`.
+Resubmitting is a new job with a new submission ID, and the target may already
+hold partial changes: say so in the new work order, or clean up first.
+
+## Common failures
+
+| What you see | Cause | Next step |
+|---|---|---|
+| `Repair loop exhausted N total passes` | The Reviewer kept finding problems | Read the latest findings in `error`. Usually the work order is ambiguous or contradictory on that point: fix it and resubmit, or raise `max_passes` if progress was steady |
+| `cannot run yet: choose a model` | The workflow is a draft | `queenctl workflow set <workflow> <worker> model=...` |
+| Worker reported blocked | The worker decided it could not proceed | Its reason is the result. It is usually right: resolve the blocker |
+| `exceeded the ... time limit` or `stopped as stalled` | The worker ran too long, or went silent for 10 minutes | Check `stderr.log`; split the task, or check the provider |
+| `could not start` | The worker CLI is missing or not signed in | `queenctl adapters`; tell the user |
+| Rate limit, quota or provider errors | The model provider refused | Tell the user; choose another model or wait |
+| `Repair sessions are unavailable` | A worker's session could not be resumed for a repair pass | Resubmit; the loop cannot continue without it |
+| `Loop acceptance checks are unknown` | A loop check could not be evaluated | See `checks.md`; often a git check outside a repository |
+| `Required acceptance checks failed` | Submission checks failed after the chain finished | `queenctl acceptance <job-id>` |
+
+The service already retries what is safe to retry: a worker whose process
+crashed or stalled is rerun once in the same execution, and a worker that
+finished without delivering its report is reminded once. `node.retried` and
+`node.nudged` in `queenctl events` show when that happened. You do not need to
+resubmit for those.
+
+## When monitoring breaks
+
+A lost connection says nothing about the job. `queenctl wait <job-id>` again,
+or find the job with `queenctl jobs`. Do not resubmit and do not restart the
+service. If the service itself is down, tell the user; a job that was running
+will be marked `interrupted` when it comes back.
+
+## Reporting to the user
+
+State the terminal status, what changed, what was verified and by whom (the
+Reviewer's probes, the machine checks, your own look at the diff), and anything
+unresolved. Say plainly when you are relaying a worker's claim that you did not
+check.

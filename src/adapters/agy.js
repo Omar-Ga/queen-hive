@@ -31,8 +31,9 @@ export function agyMetadata() {
   };
 }
 
-export function validateAgyWorker({ model, effort, variant } = {}, workerName = 'Worker') {
-  if (typeof model !== 'string' || !model.trim()) {
+export function validateAgyWorker({ model, effort, variant } = {}, workerName = 'Worker', { modelOptional = false } = {}) {
+  const blankModel = typeof model !== 'string' || !model.trim();
+  if (blankModel && !(modelOptional && (model === undefined || model === null || typeof model === 'string'))) {
     return `Worker '${workerName}' must specify a model ID.`;
   }
   if (effort !== undefined && effort !== null && String(effort).trim() !== '') {

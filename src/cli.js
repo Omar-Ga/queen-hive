@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { requestJson } from './http-client.js';
+import { configCommand } from './cli-config.js';
 
 const baseUrl = (process.env.QUEEN_URL || `http://127.0.0.1:${process.env.QUEEN_PORT || 4174}`).replace(/\/$/, '');
 const dataDir = path.resolve(process.env.QUEEN_DATA_DIR || path.join(os.homedir(), '.local', 'state', 'queen-worker'));
@@ -15,12 +16,25 @@ function usage() {
   process.stderr.write(
     'Usage:\n' +
     '  queenctl submit <work-order.md> [--submission-id <id>] [--checks <file.json>] [--workflow <name-or-id>]\n' +
+    '  queenctl agents | agent show <agent>\n' +
+    '  queenctl templates | template show <template> [--adapter <type>]\n' +
     '  queenctl workflows\n' +
-    '  queenctl workflow show <id-or-name>\n' +
-    '  queenctl workflow create <workflow.json>\n' +
-    '  queenctl workflow update <id-or-name> <update.json>\n' +
+    '  queenctl workflow show <workflow> [--brief]\n' +
+    '  queenctl workflow create <workflow.json> [--name <name>]\n' +
+    '  queenctl workflow create --from <template> [--name <name>] [--model [<worker>=]<adapter>:<model>[@<level>]]...\n' +
+    '  queenctl workflow update <workflow> <update.json>\n' +
+    '  queenctl workflow validate <workflow.json>\n' +
+    '  queenctl workflow preview <workflow> <worker>\n' +
+    '  queenctl workflow add <workflow> <agent> [--id <id>] [--name <name>] [--after <worker> | --first] [--model <adapter>:<model>[@<level>]] [--interval <n>]\n' +
+    '  queenctl workflow remove <workflow> <worker>\n' +
+    '  queenctl workflow move <workflow> <worker> (--after <worker> | --first)\n' +
+    '  queenctl workflow set <workflow> <worker> [key=value]... [--agent <agent>] [--instructions-file <f>] [--handoff-file <f>] [--ending-file <f>]\n' +
+    '  queenctl workflow loop <workflow> [--from <evaluator> --to <worker>] [--max-passes <n>] [--criteria <text> | --criteria-file <f>] [--checks <f>] | --remove\n' +
+    '  queenctl workflow rename <workflow> <name> | default <workflow> | delete <workflow>\n' +
     '  queenctl adapters\n' +
     '  queenctl models [--adapter <type>] [--refresh]\n' +
+    '  queenctl skills | skills import <folder>\n' +
+    '  queenctl jobs [--status <status>] [--limit <n>]\n' +
     '  queenctl wait <job-id> [--quiet]\n' +
     '  queenctl status <job-id>\n' +
     '  queenctl cancel <job-id> [--reason <text>]\n' +
@@ -182,29 +196,8 @@ try {
     process.stderr.write(`Accepted job ${accepted.job_id}\n`);
     process.stderr.write(`Follow with: queenctl wait ${accepted.job_id}\n`);
     printAcceptance(accepted, submissionId);
-  } else if (command === 'workflow') {
-    const [action, selector, filename] = args;
-    if (action === 'show' && selector && args.length === 2) {
-      const workflow = await resolveWorkflow(selector);
-      const data = await request(`/v1/workflows/${encodeURIComponent(workflow.id)}`);
-      process.stdout.write(`${JSON.stringify(data)}\n`);
-    } else if (action === 'create' && selector && args.length === 2) {
-      const workflow = await readJsonFile(selector);
-      const data = await request('/v1/workflows', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ workflow }),
-      });
-      process.stdout.write(`${JSON.stringify(data)}\n`);
-    } else if (action === 'update' && selector && filename && args.length === 3) {
-      const workflow = await resolveWorkflow(selector);
-      const update = await readJsonFile(filename);
-      if (!update.workflow || !Number.isSafeInteger(update.expected_version) || update.expected_version < 1) {
-        throw new Error('Update JSON must contain workflow and a positive expected_version from workflow show.');
-      }
-      const data = await request(`/v1/workflows/${encodeURIComponent(workflow.id)}`, {
-        method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(update),
-      });
-      process.stdout.write(`${JSON.stringify(data)}\n`);
-    } else usage();
+  } else if (['workflow', 'agents', 'agent', 'templates', 'template', 'jobs', 'skills'].includes(command)) {
+    if (await configCommand(command, args, { request, resolveWorkflow, readJsonFile }) === false) usage();
   } else if (command === 'adapters' || command === 'models') {
     let adapter = null;
     let refresh = false;

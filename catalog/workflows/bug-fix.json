@@ -1,0 +1,29 @@
+{
+  "id": "bug-fix",
+  "name": "Bug fix",
+  "summary": "A Bug reproducer writes a failing test and finds the cause; the Coder fixes it; the Reviewer verifies the fix.",
+  "when_to_use": "A bug report. The work order states what happens and what should happen instead.",
+  "workers": [
+    {
+      "id": "reproducer",
+      "agent": "bug-reproducer"
+    },
+    {
+      "id": "coder",
+      "agent": "coder"
+    },
+    {
+      "id": "reviewer",
+      "agent": "reviewer",
+      "context_sources": [
+        "reproducer"
+      ]
+    }
+  ],
+  "loop": {
+    "from": "reviewer",
+    "to": "coder",
+    "max_passes": 4,
+    "criteria": "The bug described in the work order no longer occurs, its cause is fixed rather than only the reported case, and the reproducing tests pass without having been changed to pass. Every requirement, constraint and prohibition in the work order is met, as shown by the reviewer's own checks rather than by the implementer's tests or handoff. The project's verification commands pass. The change is limited to what the work order asks for, follows the conventions of the surrounding code, and is free of duplicated logic, dead code and debugging leftovers."
+  }
+}
