@@ -958,8 +958,12 @@ function redactSecrets(text) {
 // and long quoted strings are never persisted verbatim — message structure
 // is kept, the values are not. Worker results and handoffs are legitimate
 // content and are NOT scrubbed; only process-derived text goes through here.
-function scrubOpaqueTokens(text) {
+// `keep` lists values known not to be secret (the worker's configured model),
+// so an error naming a mistyped model still says which one.
+function scrubOpaqueTokens(text, keep = []) {
+  const kept = keep.filter((value) => typeof value === 'string' && value.length >= 4);
   let out = redactSecrets(text);
+  kept.forEach((value, index) => { out = out.split(value).join(`\u00a7${index}\u00a7`); });
   // Long opaque tokens (keys, hashes, session IDs) of any alphabet.
   out = out.replace(/\b[\w\-+/.=]{25,}\b/g, '[redacted-token]');
   // key=value / key:value assignments with non-trivial values (no spaces
@@ -967,6 +971,7 @@ function scrubOpaqueTokens(text) {
   out = out.replace(/([A-Za-z_][A-Za-z0-9_.-]{0,40}[:=])([^\s,;'"\]]{6,})/g, '$1[redacted]');
   // Space-separated CLI flag values: --token <value>.
   out = out.replace(/(--[A-Za-z][\w-]*\s+)([^\s]{8,})/g, '$1[redacted]');
+  kept.forEach((value, index) => { out = out.split(`\u00a7${index}\u00a7`).join(value); });
   return out;
 }
 
@@ -4175,7 +4180,7 @@ async function runJobOwned(jobId, claimedRoot) {
       // persisted by cancelJob/shutdown — never overwrite it with a failure.
       const afterCancel = jobSelect.get(jobId);
       if (!afterCancel || afterCancel.status !== 'running') return;
-      const message = scrubOpaqueTokens(error?.message || 'Worker process failed.');
+      const message = scrubOpaqueTokens(error?.message || 'Worker process failed.', [worker.model]);
       appendTranscriptEvent(jobId, worker.id, { kind: 'status', role: 'status', content: `Worker failed: ${message}`, milestone: true });
       const errorCategory = error?.code || classifyError(message);
       if (error?.exit && typeof error.exit === 'object') {
@@ -4447,7 +4452,7 @@ async function runJobOwned(jobId, claimedRoot) {
       untrackChild(jobId, worker.id);
       const afterCancel = jobSelect.get(jobId);
       if (!afterCancel || afterCancel.status !== 'running') return;
-      const message = scrubOpaqueTokens(error?.message || 'After-run worker process failed.');
+      const message = scrubOpaqueTokens(error?.message || 'After-run worker process failed.', [worker.model]);
       const errorCategory = classifyError(message);
       if (error?.exit && typeof error.exit === 'object') {
         mutableAfterRuns[a].exit = {

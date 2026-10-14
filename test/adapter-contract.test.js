@@ -90,7 +90,7 @@ appendFileSync(process.env.CAPTURE_DIR + '/executions.jsonl', JSON.stringify(exe
 appendFileSync(process.env.CAPTURE_DIR + '/order.txt', 'agy\\n');
 if (process.env.AGY_FAIL) process.exit(19);
 if (process.env.AGY_ERROR_RESULT) {
-  console.log(JSON.stringify({ event: 'result', result: { conversation_id: '', status: 'ERROR', response: '', error: 'invalid model selection: model gemini-9 is not recognized\\nAvailable models:\\n  Gemini 3.8 Flash (Low)' } }));
+  console.log(JSON.stringify({ event: 'result', result: { conversation_id: '', status: 'ERROR', response: '', error: 'invalid model selection: model ' + process.argv[process.argv.indexOf('--model') + 1] + ' is not recognized\\nAvailable models:\\n  Gemini 3.8 Flash (Low)' } }));
   process.exit(1);
 }
 if (process.env.AGY_USAGE_BEFORE_HANG) {
@@ -545,14 +545,15 @@ test('workflows flag a model missing from the CLI model listing without blocking
 
 test('a failed AGY turn reports its own error line, not only the exit code', async (t) => {
   const fx = await fixture(t, { agyErrorResult: true });
-  await saveWorkflow(fx.request, { name: 'AGY error', nodes: [{ id: 'worker', name: 'Worker', type: 'agy', model: 'gemini-3.8-flash-low', instructions: 'Fail.' }], edges: [] });
+  // Long enough to look like an opaque token to the scrubber, which must keep it.
+  await saveWorkflow(fx.request, { name: 'AGY error', nodes: [{ id: 'worker', name: 'Worker', type: 'agy', model: 'gemini-3.8-flash-medium-typo-long', instructions: 'Fail.' }], edges: [] });
   const { body: accepted } = await fx.request('/v1/gui/jobs', {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ work_order: 'Report why AGY failed.', submission_id: 'sub-agy-error-result' }),
   });
   const job = await waitJob(fx.request, accepted.job_id);
   assert.equal(job.status, 'failed');
-  assert.equal(job.error, 'AGY reported an error: invalid model selection: model gemini-9 is not recognized');
+  assert.equal(job.error, 'AGY reported an error: invalid model selection: model gemini-3.8-flash-medium-typo-long is not recognized');
 });
 
 test('a failed Codex turn reports the provider message, not only the exit code', async (t) => {

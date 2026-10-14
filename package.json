@@ -10,6 +10,7 @@
     "build": "vite build ui --outDir ../dist --emptyOutDir",
     "preview": "vite preview ui",
     "test": "node --test",
+    "check:clis": "node scripts/check-clis.mjs",
     "benchmark:skills": "node benchmarks/slice5-skills.mjs",
     "benchmark:quality": "node benchmarks/quality/runner.mjs",
     "queenctl": "node src/cli.js"
