@@ -5,6 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { requestJson } from './http-client.js';
 import { configCommand } from './cli-config.js';
+import { personalityCommand } from './cli-personality.js';
 
 const baseUrl = (process.env.QUEEN_URL || `http://127.0.0.1:${process.env.QUEEN_PORT || 4174}`).replace(/\/$/, '');
 const dataDir = path.resolve(process.env.QUEEN_DATA_DIR || path.join(os.homedir(), '.local', 'state', 'queen-worker'));
@@ -16,6 +17,7 @@ function usage() {
   process.stderr.write(
     'Usage:\n' +
     '  queenctl submit <work-order.md> [--submission-id <id>] [--checks <file.json>] [--workflow <name-or-id>]\n' +
+    '  queenctl personality [show [<id>] | list | use <id>]\n' +
     '  queenctl agents | agent show <agent>\n' +
     '  queenctl templates | template show <template> [--adapter <type>]\n' +
     '  queenctl workflows\n' +
@@ -198,6 +200,8 @@ try {
     printAcceptance(accepted, submissionId);
   } else if (['workflow', 'agents', 'agent', 'templates', 'template', 'jobs', 'skills'].includes(command)) {
     if (await configCommand(command, args, { request, resolveWorkflow, readJsonFile }) === false) usage();
+  } else if (command === 'personality') {
+    if (await personalityCommand(args, { dataDir }) === false) usage();
   } else if (command === 'adapters' || command === 'models') {
     let adapter = null;
     let refresh = false;

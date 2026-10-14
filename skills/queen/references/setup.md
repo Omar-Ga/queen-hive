@@ -1,0 +1,62 @@
+# Setup and first steps
+
+## Is the service up?
+
+`queenctl workflows` answering means the service is running. If it fails:
+
+- **`queenctl: command not found`.** The app's repository is the folder two
+  levels above this skill (follow symlinks: `realpath` of the skill folder,
+  then `../..`). Use `node <repo>/src/cli.js` in place of `queenctl`, or ask
+  the user whether to run `npm link` there once.
+- **Connection refused.** The service is not running. It is a long-running
+  process: offer to start it in the background, or give the user the
+  commands to run in a terminal of their own:
+
+  ```sh
+  cd <repo>
+  npm install        # first time only
+  npm run build && npm start
+  ```
+
+  It serves the API and the user's canvas at `http://127.0.0.1:4174` (the
+  port is `QUEEN_PORT`). Wait until `queenctl workflows` answers.
+- **Unauthorized, or a token file is missing.** `queenctl` and the service
+  must use the same `QUEEN_DATA_DIR`. Tell the user; do not create tokens.
+
+Never restart a service that is already running: it interrupts jobs.
+
+## Are workers available?
+
+```sh
+queenctl adapters   # which worker CLIs are installed
+queenctl models     # which models each one offers
+```
+
+An adapter that is missing or not signed in cannot run workers. Signing in
+happens in the user's own terminal through that CLI's login; tell the user
+which one needs it.
+
+## Is a workflow ready?
+
+`queenctl workflows` lists them; `missing_models` marks drafts. A new user
+usually needs one workflow built from a template with models chosen; see
+`choosing.md`. Make the one they will use most the default
+(`queenctl workflow default <workflow>`).
+
+## What the user can ask for
+
+When the user is new or asks what Queen can do, offer the relevant part of
+this in a few lines:
+
+- Do a coding task: describe it, and the Queen writes the work order, picks a
+  workflow and runs it.
+- Fix a bug, write tests first, investigate a question about the code, or
+  audit a change: each has a ready-made workflow.
+- Build or change workflows: add a Reviewer, swap models, add a Scout, change
+  how many repair passes are allowed, add test checks.
+- Keep project notes between jobs with the Memory keeper.
+- Watch a job, check on old jobs, cancel one.
+- Switch personality, for example to autopilot, or create a new one.
+
+They can also use the canvas in the browser for everything workflow-related;
+changes made there and through `queenctl` are the same workflows.

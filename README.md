@@ -24,7 +24,8 @@ Run `queenctl submit` from the intended project directory. It resolves and sends
 
 ## Queen skill vs worker skills
 
-- The Queen skill at `skills/queen/SKILL.md` is a portable profile for an external AI with terminal access. Queen can research and plan as instructed, configure workflows, submit agreed work, and watch or inspect results. The service runs workers and routes their handoffs. Existing user authorization is retained; unresolved material choices are clarified before submission.
+- The Queen skill at `skills/queen/` (skill name `queen`) is a portable profile for an external AI with terminal access: it talks with the user, builds and edits workflows, writes work orders, runs jobs and reports results. Install it by linking the folder into your agent's skills directory, for example `ln -s "$PWD/skills/queen" ~/.claude/skills/queen` (or `~/.codex/skills/queen`, `~/.agents/skills/queen`).
+- The Queen's behaviour comes from a personality. `default` talks things through and leaves decisions to you; `autopilot` plans, picks or builds a workflow, runs it, verifies and reruns on its own. `queenctl personality list | show [<id>] | use <id>` lists, prints and switches them; the choice is stored in `QUEEN_DATA_DIR/personality` and lasts across conversations. Your own personalities go in `QUEEN_DATA_DIR/personalities/<id>.md` and replace a shipped one with the same ID. Ask the Queen to create one and it reads `references/personalities.md` to do so.
 - Worker skills are separate: user-supplied folders imported through the UI into the warehouse at `QUEEN_DATA_DIR/warehouse/skills/`, assigned per worker, snapshotted per job, and read on demand by workers. See the canvas skill import and assignment controls.
 
 For a production build, run `npm run build` followed by `npm start`; the same service then serves the built UI and API.
