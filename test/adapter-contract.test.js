@@ -89,6 +89,10 @@ const execution = { cli: 'agy', prompt, args: process.argv.slice(2), cwd: proces
 appendFileSync(process.env.CAPTURE_DIR + '/executions.jsonl', JSON.stringify(execution) + '\\n');
 appendFileSync(process.env.CAPTURE_DIR + '/order.txt', 'agy\\n');
 if (process.env.AGY_FAIL) process.exit(19);
+if (process.env.AGY_ERROR_RESULT) {
+  console.log(JSON.stringify({ event: 'result', result: { conversation_id: '', status: 'ERROR', response: '', error: 'invalid model selection: model gemini-9 is not recognized\\nAvailable models:\\n  Gemini 3.8 Flash (Low)' } }));
+  process.exit(1);
+}
 if (process.env.AGY_USAGE_BEFORE_HANG) {
   const usage = { input_tokens: 19, output_tokens: 6, thinking_tokens: 2, cache_read_tokens: 4, total_tokens: 25 };
   console.log(JSON.stringify({ event: 'step_update', step_update: { step_index: 0, usage } }));
@@ -96,6 +100,10 @@ if (process.env.AGY_USAGE_BEFORE_HANG) {
 }
 if (process.env.AGY_HANG || process.env.AGY_USAGE_BEFORE_HANG) { await new Promise((resolve) => setTimeout(resolve, 60_000)); process.exit(0); }
 if (process.env.AGY_MALFORMED) { console.log('this is not stream-json {{{'); process.exit(0); }
+// Real AGY shapes: a finished tool step, then the reply streamed as text_delta pieces.
+console.log(JSON.stringify({ event: 'step_update', step_update: { step_index: 2, state: 'DONE', step_type: 'tool', tool_name: 'run_command', duration_seconds: 0.5, tool_info: { name: 'run_command', parameters: { CommandLine: 'node -v' }, output: 'v26.10.0' } } }));
+console.log(JSON.stringify({ event: 'step_update', step_update: { step_index: 3, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'Checked the ' } }));
+console.log(JSON.stringify({ event: 'step_update', step_update: { step_index: 3, state: 'DONE', step_type: 'agent_response', text_delta: 'version.' } }));
 console.log(JSON.stringify({ event: 'step_update', step_update: { step_index: 0, message: 'working', ...(process.env.AGY_USAGE ? { usage: { input_tokens: 123, output_tokens: 45, thinking_tokens: 5, cache_read_tokens: 25, total_tokens: 168 } } : {}) } }));
 const blocked = Boolean(process.env.AGY_BLOCKED);
 const result = {
@@ -209,7 +217,7 @@ console.log(JSON.stringify({ type: 'text', part: { type: 'text', text: process.e
     if (key === 'maxActiveJobs' || key === 'shutdownGraceMs' || key === 'cancelKillGraceMs' || key === 'sseHeartbeatMs' || key === 'agyPath' || key === 'codexPath' || key === 'opencodePath' || key === 'printTimeout') continue;
     if (typeof value === 'boolean' && value) {
       const map = {
-        agyBlocked: 'AGY_BLOCKED', agyFails: 'AGY_FAIL', agyMalformed: 'AGY_MALFORMED', agyHang: 'AGY_HANG', agyUsage: 'AGY_USAGE', agyUsageBeforeHang: 'AGY_USAGE_BEFORE_HANG',
+        agyBlocked: 'AGY_BLOCKED', agyFails: 'AGY_FAIL', agyErrorResult: 'AGY_ERROR_RESULT', agyMalformed: 'AGY_MALFORMED', agyHang: 'AGY_HANG', agyUsage: 'AGY_USAGE', agyUsageBeforeHang: 'AGY_USAGE_BEFORE_HANG',
         coderBlocked: 'CODER_BLOCKED', coderFails: 'CODER_FAIL', coderTurnFailed: 'CODER_TURN_FAILED', coderMalformed: 'CODER_MALFORMED', coderHang: 'CODER_HANG', coderUsage: 'CODER_USAGE', coderUsageBeforeHang: 'CODER_USAGE_BEFORE_HANG',
         opencodeBlocked: 'OPENCODE_BLOCKED', opencodeFails: 'OPENCODE_FAIL', opencodeBadJson: 'OPENCODE_BAD_JSON',
         opencodeErrorEvent: 'OPENCODE_ERROR_EVENT', opencodeHang: 'OPENCODE_HANG', opencodeUsage: 'OPENCODE_USAGE', opencodeExportUsage: 'OPENCODE_EXPORT_USAGE',
@@ -448,6 +456,10 @@ test('authenticated node transcript stores AGY activity privately and exposes fr
 
   const { body: transcript } = await fx.request(`/v1/jobs/${accepted.job_id}/nodes/scout/transcript?limit=20`);
   assert.deepEqual(transcript.events.filter((event) => event.kind === 'activity').map((event) => event.content), ['working']);
+  const tool = transcript.events.find((event) => event.kind === 'tool');
+  assert.equal(tool.tool, 'run_command');
+  assert.match(tool.content, /node -v[\s\S]*v26\.10\.0/);
+  assert.ok(transcript.events.some((event) => event.kind === 'message' && event.content === 'Checked the version.'));
   assert.ok(transcript.events.some((event) => event.kind === 'result' && event.content === 'AGY task verified.'));
   assert.equal(JSON.stringify(transcript).includes('Transcript-specific work order.'), false);
   const { body: publicJob } = await fx.request(`/v1/jobs/${accepted.job_id}`);
@@ -502,6 +514,18 @@ test('Codex transcript retains live tool events when the CLI exits unsuccessfull
   const { body: transcript } = await fx.request(`/v1/jobs/${accepted.job_id}/nodes/worker/transcript?limit=200`);
   assert.ok(transcript.events.some((event) => event.kind === 'tool'));
   assert.ok(transcript.events.some((event) => event.kind === 'status' && event.content.includes('failed')));
+});
+
+test('a failed AGY turn reports its own error line, not only the exit code', async (t) => {
+  const fx = await fixture(t, { agyErrorResult: true });
+  await saveWorkflow(fx.request, { name: 'AGY error', nodes: [{ id: 'worker', name: 'Worker', type: 'agy', model: 'gemini-3.8-flash-low', instructions: 'Fail.' }], edges: [] });
+  const { body: accepted } = await fx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ work_order: 'Report why AGY failed.', submission_id: 'sub-agy-error-result' }),
+  });
+  const job = await waitJob(fx.request, accepted.job_id);
+  assert.equal(job.status, 'failed');
+  assert.equal(job.error, 'AGY reported an error: invalid model selection: model gemini-9 is not recognized');
 });
 
 test('a failed Codex turn reports the provider message, not only the exit code', async (t) => {
@@ -691,7 +715,7 @@ test('shared conformance: success reports activity and null usage for every adap
 
 test('shared conformance: usage is present when reported for every adapter', async (t) => {
   const cases = [
-    { id: 'agy', model: 'gemini-3.8-flash-low', usageKey: 'agyUsage', expected: { input_tokens: 148, output_tokens: 50, cached_input_tokens: 25, cache_read_tokens: 25, reasoning_tokens: 5, provider: 'google', model: 'gemini-3.8-flash-low', scope: 'cumulative', accounting_scope: 'execution', source: 'agy-step-usage+result-total-verified', trusted: true, complete: false, identity_consistent: true } },
+    { id: 'agy', model: 'gemini-3.8-flash-low', usageKey: 'agyUsage', expected: { input_tokens: 148, output_tokens: 45, cached_input_tokens: 25, cache_read_tokens: 25, reasoning_tokens: 5, provider: 'google', model: 'gemini-3.8-flash-low', scope: 'cumulative', accounting_scope: 'execution', source: 'agy-step-usage+result-total-verified', trusted: true, complete: false, identity_consistent: true } },
     { id: 'codex', model: 'gpt-6-luna', usageKey: 'coderUsage', expected: { input_tokens: 7, output_tokens: 8, provider: 'openai', model: 'gpt-6-luna', scope: 'unknown', accounting_scope: 'unknown', source: 'assistant-reported', trusted: false, complete: false, identity_consistent: true } },
     { id: 'opencode', model: 'openai/gpt-6-luna', usageKey: 'opencodeUsage', expected: { input_tokens: 9, output_tokens: 10, provider: 'openai', model: 'openai/gpt-6-luna', scope: 'unknown', accounting_scope: 'unknown', source: 'opencode-json-event', trusted: true, complete: false, identity_consistent: true } },
   ];
@@ -732,7 +756,7 @@ test('timeout is classified through the shared execution boundary', async (t) =>
 
 test('reported usage survives worker timeouts', async (t) => {
   for (const item of [
-    { type: 'agy', model: 'gemini-3.8-flash-low', flag: 'agyUsageBeforeHang', input: 23, output: 8, scope: 'cumulative' },
+    { type: 'agy', model: 'gemini-3.8-flash-low', flag: 'agyUsageBeforeHang', input: 23, output: 6, scope: 'cumulative' },
     { type: 'codex', model: 'gpt-6-luna', flag: 'coderUsageBeforeHang', input: 29, output: 11, scope: 'cumulative' },
     { type: 'opencode', model: 'muse/spark-1.3', flag: 'opencodeExportUsage', input: 48, output: 15, scope: 'per-request' },
   ]) {

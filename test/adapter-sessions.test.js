@@ -129,7 +129,7 @@ test('AGY fresh calls ignore legacy effort, preserve the selected model, and rep
   assert.equal(args[args.indexOf('--model') + 1], 'gemini-3.8-flash-high');
   assert.equal(fx.usage[0].accounting_scope, 'execution');
   assert.equal(fx.usage[0].input_tokens, 14);
-  assert.equal(fx.usage[0].output_tokens, 5);
+  assert.equal(fx.usage[0].output_tokens, 3);
   assert.equal(fx.usage[0].cache_write_tokens, 1);
 });
 

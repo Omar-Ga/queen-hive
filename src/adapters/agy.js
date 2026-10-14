@@ -81,7 +81,7 @@ export function normalizeAgyResult(agyResult) {
     throw new Error('AGY result status was missing.');
   }
   if (agyResult.status !== 'SUCCESS') {
-    throw new Error(`AGY result status was ${agyResult.status || 'missing'}.`);
+    throw new Error(agyResult.error ? `AGY reported an error: ${agyErrorText(agyResult.error)}` : `AGY result status was ${agyResult.status || 'missing'}.`);
   }
   if (Array.isArray(agyResult.denied_actions) && agyResult.denied_actions.length) {
     throw new Error(`AGY reported denied actions: ${agyResult.denied_actions.join(', ')}`);
@@ -89,6 +89,14 @@ export function normalizeAgyResult(agyResult) {
   return agyResult.structured_output || agyResult;
 }
 
+// AGY's own error text (an unknown model, a rejected request), first line
+// only: the rest lists every available model.
+function agyErrorText(error) {
+  return String(error).split('\n')[0].slice(0, 500);
+}
+
+// AGY counts thinking inside output_tokens (total_tokens = input + output);
+// thinking_tokens is reported separately for information only.
 export function normalizeAgyUsage(value) {
   if (!value || typeof value !== 'object') return null;
   const input = Number.isSafeInteger(value.input_tokens) && value.input_tokens >= 0 ? value.input_tokens : undefined;
@@ -97,8 +105,7 @@ export function normalizeAgyUsage(value) {
   const reasoning = Number.isSafeInteger(value.thinking_tokens) && value.thinking_tokens >= 0 ? value.thinking_tokens : undefined;
   const billedInput = input !== undefined && cacheRead !== undefined && Number.isSafeInteger(input + cacheRead)
     ? input + cacheRead : undefined;
-  const billedOutput = visibleOutput !== undefined && reasoning !== undefined && Number.isSafeInteger(visibleOutput + reasoning)
-    ? visibleOutput + reasoning : undefined;
+  const billedOutput = visibleOutput;
   return {
     ...(billedInput !== undefined ? { input_tokens: billedInput } : {}),
     ...(billedOutput !== undefined ? { output_tokens: billedOutput } : {}),
@@ -134,6 +141,7 @@ export function runAgy({ command, cwd, model, prompt, schemaPath, timeoutMs, tim
     const session = trackSession({ resumeSessionId, onSession, stop: () => killProcessTree(child, 'SIGTERM') });
     let usageValue = null;
     const stepUsageSamples = [];
+    const replyText = new Map();
     const timeout = superviseWorker(child, { timeoutMs, onTimeout: (reason) => { timedOut = reason; }, stderrPath });
     child.stdout.setEncoding('utf8');
     // Process output is untrusted: count bytes for metadata, never forward content.
@@ -157,10 +165,29 @@ export function runAgy({ command, cwd, model, prompt, schemaPath, timeoutMs, tim
           });
         }
         // Preserve readable step text only in the private transcript channel.
-        const activityText = typeof event.message === 'string' ? event.message
-          : typeof event.text === 'string' ? event.text
-            : typeof event.step_update?.message === 'string' ? event.step_update.message : '';
-        if (activityText) onTranscript?.({ kind: 'activity', role: 'assistant', content: activityText });
+        // AGY streams a reply as text_delta pieces of one step and reports a
+        // tool once more when it is DONE, with its parameters and output.
+        const step = event.step_update || {};
+        if (typeof step.text_delta === 'string') {
+          const key = step.step_index ?? 'reply';
+          replyText.set(key, (replyText.get(key) || '') + step.text_delta);
+          if (step.state === 'DONE') {
+            const text = replyText.get(key).trim();
+            replyText.delete(key);
+            if (text) onTranscript?.({ kind: 'message', role: 'assistant', content: text });
+          }
+        } else if (step.step_type === 'tool' && step.state === 'DONE') {
+          const info = step.tool_info || {};
+          const output = typeof info.output === 'string' ? info.output : '';
+          const details = [info.parameters ? `Arguments:\n${JSON.stringify(info.parameters)}` : '', output ? `Output:\n${output}` : ''].filter(Boolean).join('\n\n') || JSON.stringify(info);
+          onTranscript?.({ kind: 'tool', role: 'tool', tool: step.tool_name || info.name || 'Tool', content: details, collapsed: true,
+            ...(Number.isFinite(step.duration_seconds) ? { duration_ms: Math.round(step.duration_seconds * 1000) } : {}) });
+        } else {
+          const activityText = typeof event.message === 'string' ? event.message
+            : typeof event.text === 'string' ? event.text
+              : typeof step.message === 'string' ? step.message : '';
+          if (activityText) onTranscript?.({ kind: 'activity', role: 'assistant', content: activityText });
+        }
         onActivity?.({ kind: 'step' });
         onDiagnostic?.({ kind: 'step', bytes: Buffer.byteLength(line) });
       } else if (eventType === 'result') {
@@ -220,7 +247,8 @@ export function runAgy({ command, cwd, model, prompt, schemaPath, timeoutMs, tim
       if (timedOut) return reject(withExit(describeStop('AGY', timedOut, timeoutLabel), { code: null, signal: null, timedOut: true, stderr_bytes: stderrBytes }));
       if (session.finish()) return reject(session.error);
       if (protocolError) return reject(new Error(protocolError));
-      if (code !== 0) return reject(withExit(`AGY exited with code ${code ?? signal ?? 'unknown'}`, { code, signal: signal || null, timedOut: false, stderr_bytes: stderrBytes }));
+      // A failed turn's own message says more than the exit code after it.
+      if (code !== 0) return reject(withExit(finalResult?.status === 'ERROR' && finalResult.error ? `AGY reported an error: ${agyErrorText(finalResult.error)}` : `AGY exited with code ${code ?? signal ?? 'unknown'}`, { code, signal: signal || null, timedOut: false, stderr_bytes: stderrBytes }));
       if (!finalResult) return reject(new Error('AGY exited without a final result event.'));
       resolve(finalResult);
     });

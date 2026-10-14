@@ -161,6 +161,8 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
         try { streamedResult = JSON.parse(text); } catch { /* schema validation below reports invalid final text */ }
       } else if (itemType === 'reasoning' || eventType.includes('reasoning')) {
         onTranscript?.({ kind: 'reasoning', role: 'assistant', content: text });
+      } else if (eventType === 'item.started') {
+        // A tool is recorded once, when it finishes with its output and exit code.
       } else if (['command_execution', 'file_change', 'mcp_tool_call', 'web_search'].includes(itemType) || eventType.includes('tool') || eventType.includes('command')) {
         const args = item.arguments || item.input || item.command;
         const outputText = [item.aggregated_output, item.output, item.result, text].filter((value) => typeof value === 'string' && value).join('\n');

@@ -2050,7 +2050,7 @@ test('run observability: completed job exposes ordered events, timing, usage, an
   assert.ok(typeof node.duration_ms === 'number' && node.duration_ms >= 0, 'expected a derived duration');
   assert.ok(Date.parse(node.finished_at) >= Date.parse(node.started_at), 'expected ordered timestamps');
   assert.equal(node.error_category, null);
-  const expectedUsage = { input_tokens: 148, output_tokens: 50, cached_input_tokens: 25, cache_read_tokens: 25, reasoning_tokens: 5, provider: 'google', model: 'gemini-3.8-flash-low', scope: 'cumulative', accounting_scope: 'execution', source: 'agy-step-usage+result-total-verified', trusted: true, complete: false, identity_consistent: true };
+  const expectedUsage = { input_tokens: 148, output_tokens: 45, cached_input_tokens: 25, cache_read_tokens: 25, reasoning_tokens: 5, provider: 'google', model: 'gemini-3.8-flash-low', scope: 'cumulative', accounting_scope: 'execution', source: 'agy-step-usage+result-total-verified', trusted: true, complete: false, identity_consistent: true };
   assert.deepEqual(node.usage, expectedUsage);
   assert.ok(typeof job.last_event_seq === 'number' && job.last_event_seq > 0);
 
@@ -4538,7 +4538,7 @@ test('repair loop derives forward order, freezes config, resumes own sessions an
   assert.deepEqual(history.runs.map(r=>r.execution_id),[coder1.execution_id,coder2.execution_id]);
   const transcript=(await fx.request(`/v1/jobs/${job.job_id}/nodes/coder/transcript?execution_id=${coder1.execution_id}`)).body;
   assert.ok(transcript.events.length);assert.ok(transcript.events.every(e=>e.execution_id === coder1.execution_id));
-  assert.equal(job.usage.input_tokens,6*148);assert.equal(job.usage.output_tokens,6*50);
+  assert.equal(job.usage.input_tokens,6*148);assert.equal(job.usage.output_tokens,6*45);
   assert.equal(job.node_runs.find(n=>n.id === 'coder').usage.input_tokens,2*148);
   assert.equal(job.workflow_version,saved.version);assert.equal(job.workflow_name,'Repair chain');
 });
