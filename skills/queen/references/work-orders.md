@@ -49,8 +49,10 @@ sensible choices where you were silent.
 - **Silence is permission.** Anything unstated is the Coder's choice and will be
   accepted if reasonable. If you care, write it down.
 - **Only what was asked.** Do not add deliverables the user did not ask for
-  (documentation, extra features, new limits). Suggest them to the user
-  instead; they are cheap to add in a later job.
+  (new documentation, extra features, new limits). Suggest them to the user
+  instead; they are cheap to add in a later job. Keeping something that
+  already exists accurate is part of the change, not an extra: if the README
+  already documents the module, say to update that section.
 - **One job, one objective.** Split unrelated changes into separate
   submissions; they queue per target directory.
 
