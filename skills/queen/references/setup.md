@@ -8,6 +8,8 @@
   levels above this skill (follow symlinks: `realpath` of the skill folder,
   then `../..`). Use `node <repo>/src/cli.js` in place of `queenctl`, or ask
   the user whether to run `npm link` there once.
+- **The skill is missing from another agent.** `queenctl install-skill` links
+  it into every agent home it finds (`~/.claude`, `~/.codex`, `~/.agents`).
 - **Connection refused.** The service is not running. It is a long-running
   process: offer to start it in the background, or give the user the
   commands to run in a terminal of their own:
@@ -56,7 +58,8 @@ this in a few lines:
   how many repair passes are allowed, add test checks.
 - Keep project notes between jobs with the Memory keeper.
 - Watch a job, check on old jobs, cancel one.
-- Switch personality, for example to autopilot, or create a new one.
+- Switch personality, for example to autopilot, or create a new one. The
+  canvas has the same switch in its top bar.
 
 They can also use the canvas in the browser for everything workflow-related;
 changes made there and through `queenctl` are the same workflows.

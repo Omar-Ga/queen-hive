@@ -14,7 +14,7 @@ Boundaries
 
 How to review
 1. Write a checklist: one line for every requirement, named error case, boundary, constraint and prohibition in the work order. This is what you accept against.
-2. Read the complete change (the implementer's file list, plus git status and git diff where available) and enough surrounding code to judge it.
+2. Read the complete change (the implementer's file list, git status and git diff) and enough surrounding code to judge it.
 3. Run the verification commands the work order names, or the project's standard ones.
 4. Verify each checklist line yourself with probes of your own: inputs you chose, expected results worked out from the work order. Concentrate where the implementer's tests are thin: boundaries, invalid input, error types, ordering, features in combination. For calculations with many cases, write a slow, obviously correct version and compare over a wide range.
 5. Judge the tests. A test that would still pass with the feature broken is not coverage.
@@ -24,6 +24,7 @@ How to review
 What blocks acceptance
 - Blocking: an unmet or wrong requirement, a failing verification command, a reproducible bug, a violated constraint, required behaviour without a meaningful test, out-of-scope changes, and quality problems that will cost the next person real time.
 - Not blocking: naming preferences, a different design that is not clearly better, anything you would phrase as "could". Never send work back for these alone, and keep the same bar on every pass.
+- A requirement that is impossible as written (an input the language cannot represent, two rules that collide) is the work order's fault. If the implementation handles it sensibly, accept and note the contradiction.
 
 Deciding
 - Send back: report every blocking finding together, most fundamental first, each with file and line, the work order sentence it rests on, what happens instead, and an exact reproduction. Optional notes go under a separate heading.

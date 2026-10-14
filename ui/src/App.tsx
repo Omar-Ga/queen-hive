@@ -13,6 +13,7 @@ import {
 } from './state/workflowTabs';
 import './styles/theme.css';
 import { ResizablePanel, useLayout } from './components/layout/Workspace';
+import { PersonalityControl } from './components/layout/PersonalityControl';
 
 async function throwForWorkflowResponse(response: Response, fallback: string): Promise<never> {
   let message = fallback;
@@ -263,6 +264,8 @@ export const App: React.FC = () => {
       <div className="app-workspace">
       <header className="workspace-topbar">
         <div className="project-info"><span className="control-label">Default target</span><span className="project-path" title={projectRoot}>{projectRoot}</span></div>
+        <div className="topbar-controls">
+        <PersonalityControl />
         <details className={`health ${healthStatus}`}>
           <summary><span className="health-dot" aria-hidden="true" />{healthStatus === 'ready' ? 'Queen is ready' : healthStatus === 'failed' ? 'Disconnected' : 'Connecting…'}</summary>
           <div className="health-popover"><strong>Local service</strong>{healthNote && <p>{healthNote}</p>}
@@ -270,6 +273,7 @@ export const App: React.FC = () => {
             <p className="muted text-xs">Executable and model discovery status. Provider account and quota health are not checked.</p>
           </div>
         </details>
+        </div>
       </header>
 
       {refreshError && (

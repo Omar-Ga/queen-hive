@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,7 +43,13 @@ async function fixture(t) {
     }
   };
   const text = async (...args) => (await run(process.execPath, [path.join(repoRoot, 'src/cli.js'), ...args], { env, cwd: path.join(root, 'target') })).stdout;
-  return { root, q, text };
+  // Calls the HTTP API with the service token.
+  const api = async (route, init = {}) => {
+    const token = (await readFile(path.join(root, 'state', 'service.token'), 'utf8')).trim();
+    const response = await fetch(`http://127.0.0.1:${port}${route}`, { ...init, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...init.headers } });
+    return { status: response.status, body: await response.json() };
+  };
+  return { root, q, text, api };
 }
 
 const ids = (workers) => workers.map((worker) => worker.id);
@@ -186,4 +192,19 @@ test('show output round-trips through update, and validate, default, delete, job
   assert.equal(wf.ok, true);
   assert.deepEqual((await q('workflow', 'show', 'Lookout', '--brief')).chain[0].skills, [imported.skill.id]);
   assert.equal((await readdir(path.join(root, 'state', 'warehouse', 'skills'))).length, 1);
+});
+
+test('the personality routes list and switch the same state as queenctl', async (t) => {
+  const { q, api } = await fixture(t);
+  const listed = await api('/v1/personalities');
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.active, 'default');
+  assert.ok(listed.body.personalities.some((p) => p.id === 'autopilot' && p.description));
+  const switched = await api('/v1/personality', { method: 'PUT', body: JSON.stringify({ id: 'autopilot' }) });
+  assert.equal(switched.status, 200);
+  assert.equal(switched.body.active, 'autopilot');
+  assert.equal((await q('personality', 'list')).active, 'autopilot');
+  const unknown = await api('/v1/personality', { method: 'PUT', body: JSON.stringify({ id: 'nope' }) });
+  assert.equal(unknown.status, 400);
+  assert.match(unknown.body.error, /Unknown personality 'nope'/);
 });

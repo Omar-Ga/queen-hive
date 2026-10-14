@@ -27,6 +27,7 @@ import { killProcessGroup, killProcessTree, processGroupAlive } from './proc.js'
 import { aggregateUsageSamples } from './usage.js';
 import { buildWorkerPrompt, prepareExecutionContext, publishExecutionOutputs } from './context.js';
 import { agentSummary, agentWorker, loadCatalog, templateSummary, templateWorkflow } from './catalog.js';
+import { personalityListing, setActivePersonality } from './personality.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const port = Number(process.env.QUEEN_PORT || 4174);
@@ -4828,6 +4829,16 @@ async function apiOwned(req, res) {
   }
   if (req.method === 'GET' && pathname === '/v1/warehouse/skills') {
     return send(res, 200, { skills: await listWarehouseSkills() });
+  }
+  if (req.method === 'GET' && pathname === '/v1/personalities') {
+    return send(res, 200, await personalityListing(dataDir));
+  }
+  if (req.method === 'PUT' && pathname === '/v1/personality') {
+    const body = await readJson(req);
+    if (typeof body.id !== 'string' || !body.id) return send(res, 400, { error: 'id is required.' });
+    try { await setActivePersonality(dataDir, body.id); }
+    catch (error) { return send(res, 400, { error: error.message }); }
+    return send(res, 200, await personalityListing(dataDir));
   }
   if (req.method === 'GET' && pathname === '/v1/catalog') {
     return send(res, 200, {

@@ -2,7 +2,7 @@
 // Local files only, so no service is started.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,4 +67,36 @@ test('user personalities are listed and replace a shipped one with the same id',
   const fallback = await q();
   assert.match(fallback.stdout, /name: My default/);
   assert.match(fallback.stderr, /'terse' was not found/);
+});
+
+test('install-skill links the skill into existing agent homes and is safe to repeat', async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'queen-install-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const skill = await realpath(path.join(repoRoot, 'skills/queen'));
+  await mkdir(path.join(home, '.claude'));
+  await mkdir(path.join(home, '.codex', 'skills'), { recursive: true });
+  await symlink(skill, path.join(home, '.codex', 'skills', 'queen-planner'));
+  await mkdir(path.join(home, 'elsewhere'));
+  const env = { ...process.env, HOME: home };
+  const install = async (...args) => {
+    try { return { code: 0, ...JSON.parse((await run(process.execPath, [path.join(repoRoot, 'src/cli.js'), 'install-skill', ...args], { env })).stdout) }; }
+    catch (error) { return { code: error.code, ...JSON.parse(error.stdout || '{}'), stderr: error.stderr }; }
+  };
+
+  const first = await install();
+  assert.equal(first.code, 0);
+  assert.deepEqual(first.results.map((r) => [path.relative(home, r.dir), r.status]), [['.claude/skills', 'installed'], ['.codex/skills', 'installed']]);
+  assert.equal(await realpath(path.join(home, '.claude/skills/queen')), skill);
+  await assert.rejects(lstat(path.join(home, '.codex/skills/queen-planner')));
+
+  assert.deepEqual((await install()).results.map((r) => r.status), ['already installed', 'already installed']);
+
+  await mkdir(path.join(home, 'custom'));
+  await symlink(path.join(home, 'elsewhere'), path.join(home, 'custom', 'queen'));
+  const conflict = await install('--dir', path.join(home, 'custom'));
+  assert.equal(conflict.code, 1);
+  assert.equal(conflict.results[0].status, 'skipped');
+  const forced = await install('--dir', path.join(home, 'custom'), '--force');
+  assert.equal(forced.results[0].status, 'installed');
+  assert.equal(await realpath(path.join(home, 'custom', 'queen')), skill);
 });

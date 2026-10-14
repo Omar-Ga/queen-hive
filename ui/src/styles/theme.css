@@ -167,6 +167,25 @@ details > summary::marker { color: var(--text-muted); }
 .health.ready .health-dot { background: var(--accent-primary); }
 .health.failed .health-dot { background: var(--accent-rose); }
 .health-popover { position: absolute; right: 0; top: 28px; width: min(320px, 70vw); padding: 18px; background: var(--bg-card); box-shadow: var(--shadow-lg); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
+.topbar-controls { position: relative; z-index: 50; display: flex; align-items: center; gap: 18px; flex-shrink: 0; }
+.personality { position: relative; font-size: 12px; z-index: 31; }
+.personality summary { display: flex; gap: 6px; align-items: center; list-style: none; color: var(--text-muted); }
+.personality summary:hover { color: var(--text-main); }
+.personality.autopilot summary { color: var(--accent-amber); }
+.personality-popover { position: absolute; right: 0; top: 28px; width: min(340px, 80vw); padding: 16px; display: flex; flex-direction: column; gap: 10px; background: var(--bg-card); box-shadow: var(--shadow-lg); border: 1px solid var(--border-subtle); border-radius: var(--radius-md); }
+.personality-autopilot { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); cursor: pointer; }
+.personality-autopilot input { margin-top: 2px; }
+.personality-autopilot span, .personality-list button { display: flex; flex-direction: column; gap: 3px; text-align: left; }
+.personality-autopilot small, .personality-list small { color: var(--text-muted); font-size: 12px; line-height: 1.45; }
+.personality-heading { font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
+.personality-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.personality-list button { position: relative; width: 100%; padding: 9px 30px 9px 10px; background: transparent; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); color: var(--text-main); cursor: pointer; }
+.personality-list button:hover:not(:disabled) { background: var(--bg-card-hover); }
+.personality-list button.selected { border-color: var(--accent-primary); }
+.personality-name { font-weight: 600; font-size: 13px; display: flex; gap: 6px; align-items: baseline; }
+.personality-name em { font-style: normal; font-weight: 500; font-size: 11px; color: var(--accent-blue); }
+.personality-check { position: absolute; right: 10px; top: 11px; color: var(--accent-primary); }
+.personality-error { color: var(--accent-rose); font-size: 12px; margin: 0; }
 .app-main { flex: 1; display: flex; min-width: 0; min-height: 0; }
 .editor-view, .runs-view-container { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .editor-header { display: flex; justify-content: space-between; align-items: center; min-height: 70px; gap: 16px; padding: 8px 6px 18px; }
