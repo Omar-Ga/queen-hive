@@ -4844,6 +4844,14 @@ async function apiOwned(req, res) {
   if (req.method === 'GET' && pathname === '/v1/warehouse/skills') {
     return send(res, 200, { skills: await listWarehouseSkills() });
   }
+  // queenctl service stop. Token only (never a browser session), and the same
+  // clean shutdown as SIGTERM, which Windows cannot deliver to another process.
+  if (req.method === 'POST' && pathname === '/v1/service/shutdown') {
+    if (req.headers.authorization !== `Bearer ${serviceToken}`) return send(res, 403, { error: 'Shutdown needs the service token.' });
+    send(res, 202, { stopping: true, active_jobs: activeJobs.size });
+    setImmediate(() => beginShutdown('a shutdown request'));
+    return;
+  }
   if (req.method === 'GET' && pathname === '/v1/personalities') {
     return send(res, 200, await personalityListing(dataDir));
   }

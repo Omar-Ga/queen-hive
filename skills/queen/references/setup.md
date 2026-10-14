@@ -10,18 +10,13 @@
   the user whether to run `npm link` there once.
 - **The skill is missing from another agent.** `queenctl install-skill` links
   it into every agent home it finds (`~/.claude`, `~/.codex`, `~/.agents`).
-- **Connection refused.** The service is not running. It is a long-running
-  process: offer to start it in the background, or give the user the
-  commands to run in a terminal of their own:
-
-  ```sh
-  cd <repo>
-  npm install        # first time only
-  npm run build && npm start
-  ```
-
-  It serves the API and the user's canvas at `http://127.0.0.1:4174` (the
-  port is `QUEEN_PORT`). Wait until `queenctl workflows` answers.
+- **Connection refused.** The service is not running: `queenctl service start`
+  runs it in the background (`status` and `stop` too). It serves the API and
+  the user's canvas at `http://127.0.0.1:4174` (the port is `QUEEN_PORT`).
+- **Anything else, or a first install.** `queenctl doctor` checks Node, the
+  service, each worker CLI and its sign-in, workflows and skills, with a fix
+  for each problem. For installing or updating Queen itself, the
+  `queen-setup` skill has the steps.
 - **Unauthorized, or a token file is missing.** `queenctl` and the service
   must use the same `QUEEN_DATA_DIR`. Tell the user; do not create tokens.
 

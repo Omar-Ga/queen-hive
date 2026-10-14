@@ -8,7 +8,7 @@
 - `npm test` — `node --test` (fast, fake AGY/Codex CLIs, no model quota).
 - Single test: `node --test --test-name-pattern="<substring>"`.
 - `npm run benchmark:skills` — disposable gate running real AGY/Codex trials; costs quota, takes minutes, writes fresh `/tmp/queen-slice5-*`. Never run by default.
-- `queenctl`: `npm link` once, or `node src/cli.js`. `submit` returns an acceptance receipt on stdout immediately (does not wait); `wait` / `status` print the terminal result (`succeeded`/`failed`/`canceled`/`interrupted`); `cancel <job-id> [--reason <text>]` stops queued work or terminates the active worker process tree.
+- `queenctl`: `npm link` once, or `node src/cli.js`. `queenctl service start|stop|status` runs the service in the background (log `$QUEEN_DATA_DIR/service.log`; stop goes through the token-only `POST /v1/service/shutdown`, the same clean shutdown as SIGTERM, and refuses while jobs run unless `--force`). `queenctl doctor` (`src/cli-doctor.js`) reports Node, app, UI build, service, each worker CLI and its model listing, workflows, skills and personality, each with a fix; exit 1 when a required check fails. `skills/queen-setup/SKILL.md` is a self-contained install/update/repair guide any agent can follow, even fetched from GitHub before install. `src/platform.js` holds OS differences (Linux and Windows supported, not macOS). `submit` returns an acceptance receipt on stdout immediately (does not wait); `wait` / `status` print the terminal result (`succeeded`/`failed`/`canceled`/`interrupted`); `cancel <job-id> [--reason <text>]` stops queued work or terminates the active worker process tree.
 - No lint, typecheck, formatter, tsconfig, or CI. `npm test` + `npm run build` are the checks.
 
 ## Runtime and state

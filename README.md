@@ -2,7 +2,25 @@
 
 This app runs saved worker workflows against a per-submission target directory, including ordinary non-Git directories. `queenctl submit` uses the shell's current working directory as the target; the work-order file can live elsewhere. Configure AGY, Codex, and OpenCode workers in a linear sequence, with an optional repair loop. The UI and loopback API run together; jobs and configuration live outside the target at `~/.local/state/queen-worker` by default.
 
-## Run it
+> **Testing phase.** Queen drives each worker CLI with its own safety prompts turned off: Codex runs with its sandbox disabled, AGY auto-approves, OpenCode runs with `--auto`. Workers can change anything the CLI can reach, not only the target project. Point Queen at projects under version control and review changes before keeping them. Sandboxing for the CLIs that support it comes later. Linux and Windows are supported; macOS is not.
+
+## Quick start
+
+The easiest way: ask your AI agent (Claude Code, Codex, or any agent with a terminal) to *"set up Queen by following https://github.com/Omar-Ga/queen-hive/blob/main/skills/queen-setup/SKILL.md"*. It installs everything, checks your worker CLIs and builds a first workflow with you.
+
+By hand (Node 22.13+ and Git):
+
+```sh
+git clone https://github.com/Omar-Ga/queen-hive.git && cd queen-hive
+npm install && npm run build && npm link
+queenctl install-skill      # Queen skills for Claude Code, Codex and ~/.agents
+queenctl service start      # background service + canvas at http://127.0.0.1:4174
+queenctl doctor             # what is missing, with a fix for each
+```
+
+Sign in to at least one worker CLI (`codex login`, `opencode providers login`, or run `agy` once), then ask your agent to delegate work to Queen, or open the canvas and pick **New workflow** to start from a template.
+
+## Run it for development
 
 ```sh
 npm install

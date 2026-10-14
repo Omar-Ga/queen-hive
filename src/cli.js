@@ -7,6 +7,8 @@ import { requestJson } from './http-client.js';
 import { configCommand } from './cli-config.js';
 import { personalityCommand } from './cli-personality.js';
 import { installSkillCommand } from './cli-install.js';
+import { serviceCommand } from './cli-service.js';
+import { doctorCommand } from './cli-doctor.js';
 
 const baseUrl = (process.env.QUEEN_URL || `http://127.0.0.1:${process.env.QUEEN_PORT || 4174}`).replace(/\/$/, '');
 const dataDir = path.resolve(process.env.QUEEN_DATA_DIR || path.join(os.homedir(), '.local', 'state', 'queen-worker'));
@@ -18,6 +20,8 @@ function usage() {
   process.stderr.write(
     'Usage:\n' +
     '  queenctl submit <work-order.md> [--submission-id <id>] [--checks <file.json>] [--workflow <name-or-id>]\n' +
+    '  queenctl doctor\n' +
+    '  queenctl service start | stop [--force] | status\n' +
     '  queenctl install-skill [--dir <skills-folder>]... [--force]\n' +
     '  queenctl personality [show [<id>] | list | use <id>]\n' +
     '  queenctl agents | agent show <agent>\n' +
@@ -203,6 +207,10 @@ try {
     printAcceptance(accepted, submissionId);
   } else if (['workflow', 'agents', 'agent', 'templates', 'template', 'jobs', 'skills'].includes(command)) {
     if (await configCommand(command, args, { request, resolveWorkflow, readJsonFile }) === false) usage();
+  } else if (command === 'doctor') {
+    if (await doctorCommand(args, { baseUrl, dataDir, request }) === false) usage();
+  } else if (command === 'service') {
+    if (await serviceCommand(args, { baseUrl, dataDir, request }) === false) usage();
   } else if (command === 'install-skill') {
     if (await installSkillCommand(args) === false) usage();
   } else if (command === 'personality') {

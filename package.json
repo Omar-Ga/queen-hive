@@ -2,6 +2,7 @@
   "name": "queen-worker-workflows",
   "version": "0.1.0",
   "private": true,
+  "engines": { "node": ">=22.13" },
   "type": "module",
   "scripts": {
     "dev": "node src/service.js --dev",

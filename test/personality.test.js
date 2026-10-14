@@ -85,17 +85,21 @@ test('install-skill links the skill into existing agent homes and is safe to rep
 
   const first = await install();
   assert.equal(first.code, 0);
-  assert.deepEqual(first.results.map((r) => [path.relative(home, r.dir), r.status]), [['.claude/skills', 'installed'], ['.codex/skills', 'installed']]);
+  assert.deepEqual(first.results.map((r) => [path.relative(home, r.dir), r.skill, r.status]), [
+    ['.claude/skills', 'queen', 'installed'], ['.claude/skills', 'queen-setup', 'installed'],
+    ['.codex/skills', 'queen', 'installed'], ['.codex/skills', 'queen-setup', 'installed'],
+  ]);
   assert.equal(await realpath(path.join(home, '.claude/skills/queen')), skill);
+  assert.equal(await realpath(path.join(home, '.claude/skills/queen-setup')), await realpath(path.join(repoRoot, 'skills/queen-setup')));
   await assert.rejects(lstat(path.join(home, '.codex/skills/queen-planner')));
 
-  assert.deepEqual((await install()).results.map((r) => r.status), ['already installed', 'already installed']);
+  assert.deepEqual((await install()).results.map((r) => r.status), Array(4).fill('already installed'));
 
   await mkdir(path.join(home, 'custom'));
   await symlink(path.join(home, 'elsewhere'), path.join(home, 'custom', 'queen'));
   const conflict = await install('--dir', path.join(home, 'custom'));
   assert.equal(conflict.code, 1);
-  assert.equal(conflict.results[0].status, 'skipped');
+  assert.deepEqual(conflict.results.map((r) => [r.skill, r.status]), [['queen', 'skipped'], ['queen-setup', 'installed']]);
   const forced = await install('--dir', path.join(home, 'custom'), '--force');
   assert.equal(forced.results[0].status, 'installed');
   assert.equal(await realpath(path.join(home, 'custom', 'queen')), skill);

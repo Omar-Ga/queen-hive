@@ -1,33 +1,37 @@
-// queenctl install-skill: links the Queen skill (skills/queen of this
-// checkout) into agents' skills folders as `queen`. Without --dir it uses the
-// skills folder of every agent home that exists (~/.claude, ~/.codex,
-// ~/.agents). An existing `queen` entry pointing elsewhere is left alone
-// unless --force is given; a link to this skill under the old name
-// `queen-planner` is removed.
+// queenctl install-skill: links this checkout's skills (queen, queen-setup)
+// into agents' skills folders. Without --dir it uses the skills folder of every
+// agent home that exists: ~/.agents (read by most agents), ~/.codex, and
+// ~/.claude (Claude Code reads only its own). An existing entry pointing
+// elsewhere is left alone unless --force is given; a link to the queen skill
+// under its old name `queen-planner` is removed. Windows gets a junction,
+// which needs no administrator rights.
 import { lstat, mkdir, realpath, stat, symlink, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const AGENT_HOMES = ['.claude', '.codex', '.agents'];
-const skillDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'queen');
+const SKILLS = ['queen', 'queen-setup'];
+const skillsRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'skills');
 
 const exists = (file) => lstat(file).then(() => true, () => false);
 const resolved = (file) => realpath(file).catch(() => null);
 
-async function installInto(dir, target, force) {
+async function installInto(dir, skill, target, force) {
   await mkdir(dir, { recursive: true });
-  const link = path.join(dir, 'queen');
-  const legacy = path.join(dir, 'queen-planner');
-  if (await exists(legacy) && (await lstat(legacy)).isSymbolicLink() && await resolved(legacy) === target) await unlink(legacy);
+  const link = path.join(dir, skill);
+  if (skill === 'queen') {
+    const legacy = path.join(dir, 'queen-planner');
+    if (await exists(legacy) && (await lstat(legacy)).isSymbolicLink() && await resolved(legacy) === target) await unlink(legacy);
+  }
   if (await exists(link)) {
-    if (await resolved(link) === target) return { dir, status: 'already installed' };
-    if (!force) return { dir, status: 'skipped', reason: `${link} exists and is not this skill; use --force to replace it` };
-    if (!(await lstat(link)).isSymbolicLink()) return { dir, status: 'skipped', reason: `${link} is not a link; remove it yourself` };
+    if (await resolved(link) === target) return { dir, skill, status: 'already installed' };
+    if (!force) return { dir, skill, status: 'skipped', reason: `${link} exists and is not this skill; use --force to replace it` };
+    if (!(await lstat(link)).isSymbolicLink()) return { dir, skill, status: 'skipped', reason: `${link} is not a link; remove it yourself` };
     await unlink(link);
   }
-  await symlink(target, link);
-  return { dir, status: 'installed', link, target };
+  await symlink(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+  return { dir, skill, status: 'installed', link, target };
 }
 
 export async function installSkillCommand(args) {
@@ -38,8 +42,11 @@ export async function installSkillCommand(args) {
     else if (args[i] === '--dir' && args[i + 1] && !args[i + 1].startsWith('--')) dirs.push(path.resolve(args[++i]));
     else return false;
   }
-  const target = await resolved(path.join(skillDir, 'SKILL.md')).then((file) => file && path.dirname(file));
-  if (!target) throw new Error(`The Queen skill was not found at ${skillDir}.`);
+  const targets = {};
+  for (const skill of SKILLS) {
+    targets[skill] = await resolved(path.join(skillsRoot, skill, 'SKILL.md')).then((file) => file && path.dirname(file));
+    if (!targets[skill]) throw new Error(`The ${skill} skill was not found in ${skillsRoot}.`);
+  }
   if (!dirs.length) {
     for (const home of AGENT_HOMES) {
       const agentHome = path.join(os.homedir(), home);
@@ -48,8 +55,8 @@ export async function installSkillCommand(args) {
     if (!dirs.length) throw new Error(`No agent home found (~/${AGENT_HOMES.join(', ~/')}). Pass --dir <skills folder>.`);
   }
   const results = [];
-  for (const dir of dirs) results.push(await installInto(dir, target, force));
-  process.stdout.write(`${JSON.stringify({ skill: target, results })}\n`);
+  for (const dir of dirs) for (const skill of SKILLS) results.push(await installInto(dir, skill, targets[skill], force));
+  process.stdout.write(`${JSON.stringify({ skills: targets, results, note: 'Restart your agent so it picks up new skills.' })}\n`);
   if (results.some((result) => result.status === 'skipped')) process.exitCode = 1;
   return true;
 }
