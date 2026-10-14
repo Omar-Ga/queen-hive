@@ -1523,6 +1523,11 @@ test('queenctl handoff file option, status command, and live wait output', async
   assert.equal(submit.code, 0, submit.stderr);
   const receipt = JSON.parse(submit.stdout.trim());
 
+  // A job that has not finished is not a failure.
+  const earlyStatus = await runCli(['status', receipt.job_id]);
+  assert.equal(earlyStatus.code, 0, earlyStatus.stderr);
+  assert.notEqual(JSON.parse(earlyStatus.stdout.trim()).status, 'failed');
+
   // Test queenctl handoff with -f and explicit --job and --node
   const handoffFile = path.join(fx.root, 'handoff.txt');
   await writeFile(handoffFile, 'File-based handoff content');

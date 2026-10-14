@@ -144,7 +144,8 @@ function printFinal(job, { compact = false } = {}) {
     active_execution_id: job.active_execution_id,
     ...(Array.isArray(job.executions) ? { executions: job.executions } : {}),
   })}\n`);
-  process.exitCode = job.status === 'succeeded' ? 0 : 1;
+  // A job still queued or running is not a failure.
+  process.exitCode = job.status === 'succeeded' || !TERMINAL_STATUSES.has(job.status) ? 0 : 1;
 }
 
 try {

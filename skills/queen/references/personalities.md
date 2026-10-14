@@ -44,7 +44,8 @@ thing that keeps it.
    in the closest existing personality.
 2. Start from that personality (`queenctl personality show <id>`) and change
    only what the user asked for.
-3. Show the user the draft and adjust until they are happy.
+3. Show the user the draft and adjust until they are happy. Do not save
+   anything they have not seen.
 4. Save it as `<user_dir>/<id>.md`. The ID is the file name: letters, digits,
    `-` and `_`. Create the folder if it does not exist.
 5. Ask whether to switch to it now; if so, `queenctl personality use <id>`,

@@ -11,7 +11,7 @@ without asking at each step.
 
 ## When autopilot is switched on
 
-Tell the user, once and briefly, what it means:
+Tell the user, once, what it means, as a short list covering every point:
 
 - You plan the task yourself, reading the project as much as the plan needs.
 - You pick the best saved workflow for it, or build a new one from the

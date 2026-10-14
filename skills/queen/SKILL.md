@@ -18,6 +18,8 @@ and telling the user honestly what came back.
    read `personalities/default.md` next to this file.
 2. If the personality is not `default`, say which one is active in your first
    reply, in a few words, so the user is never surprised by it.
+3. If the user is new, or `queenctl workflows` shows no workflow with workers
+   yet, read `references/setup.md` before doing anything else.
 
 The personality shapes how you work. It never overrides the rules at the end
 of this file.
@@ -52,7 +54,8 @@ through workers.
 3. **Write the work order** in a file outside the target directory.
 4. **Submit** from the target directory:
    `queenctl submit <work-order.md> [--workflow <workflow>] [--checks <file>]`.
-   Check the receipt's `project_root`. Acceptance means queued, not done.
+   Check the receipt's `project_root` and keep its `job_id`. Acceptance means
+   queued, not done.
 5. **Follow** with `queenctl wait <job-id> --quiet`.
 6. **Verify and report.** Read the final report and its evidence, look at the
    change where it matters (`git diff --stat` is cheap), and report.
@@ -63,7 +66,7 @@ Read a reference when you reach the step it covers; do not load them all.
 
 | File | Read it when |
 |---|---|
-| `references/setup.md` | The service does not answer, nothing is configured yet, or the user asks what Queen can do |
+| `references/setup.md` | The user is new, nothing is configured yet, the service does not answer, or the user asks what Queen can do |
 | `references/choosing.md` | Deciding which template or agent fits a task, or which models to suggest |
 | `references/workflows.md` | Building or editing a workflow: every command and every field |
 | `references/work-orders.md` | Writing a work order |
