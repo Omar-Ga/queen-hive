@@ -513,7 +513,7 @@ async function loadWorkerManifest(workflowId, workerId) {
       name: String(data.name || 'Worker'),
       type: isKnownAdapter(data.type) ? data.type : 'agy',
       model: String(data.model || ''),
-      effort: normalizeEffort(data.effort) || '',
+      effort: data.type === 'agy' || !isKnownAdapter(data.type) ? '' : normalizeEffort(data.effort) || '',
       variant: typeof data.variant === 'string' ? data.variant : '',
       instructions: String(data.instructions || ''),
       ending_prompt: typeof data.ending_prompt === 'string' ? data.ending_prompt : '',
@@ -542,7 +542,7 @@ async function saveWorkerManifest(workflowId, worker) {
     name: String(worker.name || 'Worker').slice(0, 100),
     type: isKnownAdapter(worker.type) ? worker.type : 'agy',
     model: String(worker.model || ''),
-    effort: normalizeEffort(worker.effort) || '',
+    effort: worker.type === 'agy' || !isKnownAdapter(worker.type) ? '' : normalizeEffort(worker.effort) || '',
     variant: typeof worker.variant === 'string' ? worker.variant.slice(0, 200) : '',
     instructions: String(worker.instructions || '').slice(0, 20_000),
     ending_prompt: String(worker.ending_prompt || '').slice(0, 20_000),
@@ -4782,7 +4782,7 @@ async function apiOwned(req, res) {
   if (req.method === 'PUT' && pathname === '/v1/gui/profile') {
     const body = await readJson(req);
     if (typeof body.instructions !== 'string' || !body.instructions.trim() || body.instructions.length > 20_000) return send(res, 400, { error: 'Discovery instructions must contain 1 to 20,000 characters.' });
-    const saved = { id: 'discovery', name: String(body.name || 'Discovery').slice(0, 100), role: 'discovery', instructions: body.instructions, model: 'gemini-3.8-flash-low', effort: 'low', mode: 'plan' };
+    const saved = { id: 'discovery', name: String(body.name || 'Discovery').slice(0, 100), role: 'discovery', instructions: body.instructions, model: 'gemini-3.8-flash-low', mode: 'plan' };
     saveSetting.run('profile', JSON.stringify(saved));
     return send(res, 200, { profile: saved });
   }

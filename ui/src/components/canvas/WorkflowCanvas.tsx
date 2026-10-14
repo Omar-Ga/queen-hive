@@ -14,9 +14,11 @@ import {
   type Edge,
   type EdgeProps,
   type Node,
+  type ReactFlowInstance,
 } from '@xyflow/react';
-import { FiAlertCircle, FiCheck, FiCopy, FiCpu, FiEdit2, FiFileText, FiFolder, FiPlus, FiSave, FiStar, FiTrash2, FiX } from 'react-icons/fi';
+import { FiAlertCircle, FiChevronDown, FiMoreHorizontal, FiSidebar, FiCheck, FiCopy, FiClock, FiCpu, FiEdit2, FiFileText, FiFolder, FiPlus, FiSave, FiStar, FiTrash2, FiX } from 'react-icons/fi';
 import { WorkerNode } from './WorkerNode';
+import { ExpandableTextarea, InspectorFields, ModalBackdrop, ResizablePanel, Tabs, useLayout, useWorkspacePanels } from '../layout/Workspace';
 import type { AdapterMeta, AfterRunWorkerConfig, Job, WarehouseSkill, WorkflowEdge, WorkerNodeConfig, WorkerNodeData, WorkflowDef } from '../../state/store';
 import { draftSignature, isJobForWorkflow, isWorkflowDirty, toDraftEdge, forwardChainIds, validateLoopAndContext } from '../../state/workflowTabs';
 
@@ -170,8 +172,21 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   onSetDefaultWorkflow,
   onSelectWorkflow,
 }) => {
+  const { preferences, update: updatePanel } = useLayout();
+  const { ref: layoutRef, width: workspaceWidth, sizing } = useWorkspacePanels(['workers', 'inspector']);
+  const [flow, setFlow] = useState<ReactFlowInstance | null>(null);
+
+  const [workerListTab, setWorkerListTab] = useState('chain');
+  const [workflowSearch, setWorkflowSearch] = useState('');
+  const workflowPickerRef = useRef<HTMLDetailsElement>(null);
+  const actionsRef = useRef<HTMLDetailsElement>(null);
   const [nodes, setNodes, onNodesChange] = useNodesState([] as Node<WorkerNodeData>[]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([] as Edge[]);
+  useEffect(() => {
+    if (!flow) return;
+    const timer = window.setTimeout(() => void flow.fitView({ padding: .08, maxZoom: 1 }), 160);
+    return () => window.clearTimeout(timer);
+  }, [flow, workflow?.id, nodes.length, workspaceWidth, sizing.workers.width, sizing.inspector.width, sizing.inspector.overlay, sizing.workers.overlay, preferences.workers.collapsed, preferences.inspector.collapsed]);
   const [workflowName, setWorkflowName] = useState('Workflow');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [afterRun, setAfterRun] = useState<AfterRunWorkerConfig[]>([]);
@@ -199,22 +214,6 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   const previewRequestRef = useRef(0);
   useEffect(() => { previewRequestRef.current++; setPromptPreview(null); setPreviewLoading(false); }, [selectedId]);
   const loopDialogRef = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (!selectedLoopId) return;
-    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const dialog = loopDialogRef.current;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); setSelectedLoopId(null); }
-      if (event.key === 'Tab' && dialog) {
-        const elements = [...dialog.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]')];
-        const first = elements[0]; const last = elements[elements.length - 1];
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => { document.removeEventListener('keydown', onKeyDown); previousFocus?.focus(); };
-  }, [selectedLoopId]);
   const draftRef = useRef<{ name: string; nodes: Node<WorkerNodeData>[]; edges: Edge[]; afterRun: AfterRunWorkerConfig[] }>({ name: '', nodes: [], edges: [], afterRun: [] });
   draftRef.current = { name: workflowName, nodes, edges, afterRun };
 
@@ -302,7 +301,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
           error: undefined,
           onDelete: removeWorker,
           onRename: startRename,
-          onSelect: (nodeId) => { setSelectedId(nodeId); setSelectedAfterRunId(null); },
+          onSelect: (nodeId) => { setSelectedId(nodeId); setSelectedAfterRunId(null); updatePanel('inspector', { collapsed: false }); },
         },
       };
       setSelectedId(newId);
@@ -638,7 +637,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
       name: w.name,
       type: w.type || 'agy',
       model: w.model || '',
-      effort: typeof w.effort === 'string' ? w.effort : '',
+      effort: (w.type || 'agy') !== 'agy' && typeof w.effort === 'string' ? w.effort : '',
       variant: typeof w.variant === 'string' ? w.variant : '',
       instructions: w.instructions || defaultNewInstructions,
       ending_prompt: w.ending_prompt ?? defaultEndingPrompt,
@@ -661,7 +660,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
           name: node.name || `Worker ${idx + 1}`,
           type: node.type || 'agy',
           model: node.model || fallbackModel,
-          effort: typeof node.effort === 'string' ? node.effort : '',
+          effort: effectiveType !== 'agy' && typeof node.effort === 'string' ? node.effort : '',
           variant: typeof node.variant === 'string' ? node.variant : '',
           instructions: node.instructions || defaultNewInstructions,
           ending_prompt: node.ending_prompt !== undefined ? node.ending_prompt : defaultEndingPrompt,
@@ -675,7 +674,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
           error: undefined,
           onDelete: removeWorker,
           onRename: startRename,
-          onSelect: (nodeId) => { setSelectedId(nodeId); setSelectedAfterRunId(null); },
+          onSelect: (nodeId) => { setSelectedId(nodeId); setSelectedAfterRunId(null); updatePanel('inspector', { collapsed: false }); },
         },
       };
     });
@@ -775,7 +774,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
           status: 'idle',
           onDelete: removeWorker,
           onRename: startRename,
-          onSelect: (nodeId) => { setSelectedId(nodeId); setSelectedAfterRunId(null); },
+          onSelect: (nodeId) => { setSelectedId(nodeId); setSelectedAfterRunId(null); updatePanel('inspector', { collapsed: false }); },
         },
       };
       return [...curr, newNode];
@@ -1093,12 +1092,14 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   };
 
   const selectAfterRunWorker = (id: string) => {
+    updatePanel('inspector', { collapsed: false });
     setSelectedAfterRunId(id);
     setSelectedId(null);
     setAfterRunCustomVariant(false);
   };
 
   const selectChainNode = (id: string) => {
+    updatePanel('inspector', { collapsed: false });
     setSelectedId(id);
     setSelectedAfterRunId(null);
   };
@@ -1108,249 +1109,69 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   }, [selectedId]);
 
   return (
-    <div className="canvas-layout">
-      <aside className="canvas-palette">
-        <div className="palette-header">
-          <h3>Workers</h3>
-          <p className="muted">Build and order your worker sequence.</p>
-        </div>
-
-        <button className="btn-primary full-width" onClick={addWorker}>
-          <FiPlus /> Add worker
-        </button>
-
-        <div className="palette-worker-list">
-          <span className="control-label">Canvas Workers ({nodes.length})</span>
-          {nodes.length === 0 ? (
-            <p className="muted text-xs">Canvas is empty. Click Add worker to create one.</p>
-          ) : (
-            nodes.map((node) => (
-              <button
-                key={node.id}
-                className={`palette-worker-item ${node.id === selectedId ? 'active' : ''}`}
-                onClick={() => selectChainNode(node.id)}
-                onContextMenu={(e) => handleNodeContextMenu(e, node.id)}
-              >
-                <span className="item-icon"><FiCpu /></span>
-                <div className="item-info">
-                  <strong>{node.data.name}</strong>
-                <span>{adapterLabel(adapterCatalog, node.data.type)} · {node.data.model}{node.data.effort?.trim() ? ` · ${node.data.effort}` : node.data.variant?.trim() ? ` · ${node.data.variant}` : ''}</span>
-                </div>
-              </button>
-            ))
-          )}
-        </div>
-
-        <div className="palette-worker-list">
-          <span className="control-label">After-run workers ({afterRun.length})</span>
-          <p className="muted text-xs">Independent workers run after every N successful main runs. No handoffs.</p>
-          <button
-            className="btn-secondary full-width"
-            onClick={() => {
-              const id = `after-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-              setAfterRun((curr) => [...curr, {
-                id,
-                name: `After-run ${curr.length + 1}`,
-                type: 'agy',
-                model: 'gemini-3.8-flash-low',
-                effort: '',
-                variant: '',
-                instructions: defaultNewInstructions,
-                ending_prompt: defaultEndingPrompt,
-                handoff_prompt: '',
-                handoff_enabled: false,
-                skills: [],
-                interval: 3,
-              }]);
-              selectAfterRunWorker(id);
-              setErrorMessage(null);
-            }}
-          >
-            <FiPlus /> Add after-run worker
-          </button>
-          {afterRun.map((w) => (
-            <div
-              key={w.id}
-              className={`palette-worker-item ${w.id === selectedAfterRunId ? 'active' : ''}`}
-              style={{ cursor: 'pointer' }}
-              onClick={() => selectAfterRunWorker(w.id)}
-              title="Select to configure thinking level, ending prompt, and skills"
-            >
-              <div className="item-info" style={{ flex: 1 }}>
-                <input
-                  aria-label="After-run worker name"
-                  value={w.name}
-                  onChange={(e) => setAfterRun((curr) => curr.map((entry) => entry.id === w.id ? { ...entry, name: e.target.value } : entry))}
-                />
-                <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                  <select
-                    aria-label="After-run CLI adapter"
-                    value={w.type}
-                    onChange={(e) => {
-                      const nextType = e.target.value;
-                      const meta = adapterCatalog.find((a) => a.id === nextType);
-                      setAfterRun((curr) => curr.map((entry) => entry.id === w.id ? { ...entry, type: nextType, model: entry.model || meta?.defaultModel || '', effort: '', variant: '' } : entry));
-                    }}
-                  >
-                    {adapterCatalog.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
-                  </select>
-                  <input
-                    aria-label="After-run model"
-                    value={w.model}
-                    placeholder="model ID"
-                    onChange={(e) => setAfterRun((curr) => curr.map((entry) => entry.id === w.id ? { ...entry, model: e.target.value } : entry))}
-                  />
-                </div>
-                <div style={{ display: 'flex', gap: 6, marginTop: 6, alignItems: 'center' }}>
-                  <label className="muted text-xs" htmlFor={`after-interval-${w.id}`}>Every</label>
-                  <input
-                    id={`after-interval-${w.id}`}
-                    type="number"
-                    min={1}
-                    max={1000000}
-                    step={1}
-                    value={w.interval}
-                    onChange={(e) => {
-                      const n = Number(e.target.value);
-                      setAfterRun((curr) => curr.map((entry) => entry.id === w.id ? { ...entry, interval: Number.isFinite(n) ? Math.floor(n) : entry.interval } : entry));
-                    }}
-                    style={{ width: 90 }}
-                  />
-                  <span className="muted text-xs">successful runs</span>
-                  <button
-                    type="button"
-                    className="btn-icon-only text-danger"
-                    title="Delete after-run worker"
-                    aria-label={`Delete after-run worker ${w.name}`}
-                    onClick={() => setAfterRun((curr) => curr.filter((entry) => entry.id !== w.id))}
-                  >
-                    <FiTrash2 />
-                  </button>
-                </div>
-                <textarea
-                  aria-label="After-run instructions"
-                  rows={3}
-                  className="code-font"
-                  value={w.instructions}
-                  onChange={(e) => setAfterRun((curr) => curr.map((entry) => entry.id === w.id ? { ...entry, instructions: e.target.value } : entry))}
-                  style={{ marginTop: 6 }}
-                />
+    <div className="editor-view">
+      <header className="editor-header">
+        <div className="workflow-heading">
+          <details ref={workflowPickerRef} className="workflow-picker" onKeyDown={(event) => { if (event.key === 'Escape') { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } }}>
+            <summary><h2>{workflowName || 'Choose workflow'}</h2><FiChevronDown /></summary>
+            <div className="workflow-picker-menu">
+              <input aria-label="Search workflows" placeholder="Search workflows…" value={workflowSearch} onChange={(event) => setWorkflowSearch(event.target.value)} />
+              <div className="workflow-options">
+                {workflows.filter((item) => item.name.toLocaleLowerCase().includes(workflowSearch.toLocaleLowerCase())).map((item) => <button type="button" className={`workflow-option ${item.id === workflow?.id ? 'active' : ''}`} key={item.id} onClick={() => { requestSwitch(item.id); if (workflowPickerRef.current) workflowPickerRef.current.open = false; }}>
+                  <span>{item.name}</span>{item.id === defaultWorkflowId && <FiStar aria-label="Default workflow" />}{item.id === workflow?.id && <FiCheck />}
+                </button>)}
+                {!workflows.some((item) => item.name.toLocaleLowerCase().includes(workflowSearch.toLocaleLowerCase())) && <p className="muted">No matching workflows.</p>}
               </div>
+              <button type="button" className="btn-secondary full-width" disabled={actionBusy} onClick={() => { requestCreate(); if (workflowPickerRef.current) workflowPickerRef.current.open = false; }}><FiPlus /> New workflow</button>
             </div>
-          ))}
+          </details>
+          <span className={`save-state ${isDirty ? 'unsaved' : ''}`} aria-live="polite">{isDirty ? 'Unsaved changes' : saveMessage || `${nodes.length} workers`}</span>
         </div>
-
-        <div className="info-card">
-          <div className="info-row">
-            <span className="muted">Structure</span>
-            <code>Linear chain + repair loop</code>
+        <div className="editor-header-actions">
+          <details ref={actionsRef} className="workflow-actions" onKeyDown={(event) => { if (event.key === 'Escape') { event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } }}><summary aria-label="Workflow actions" title="Workflow actions"><FiMoreHorizontal /></summary>
+            <div className="workflow-picker-menu" onClick={() => { if (actionsRef.current) actionsRef.current.open = false; }}>
+              <button type="button" disabled={!workflow || actionBusy} onClick={() => workflow && openRenameWorkflow(workflow.id, workflow.name)}><FiEdit2 /> Rename workflow</button>
+              <button type="button" disabled={!workflow || isDefaultTab || actionBusy} onClick={() => workflow && void doSetDefault(workflow.id)}><FiStar /> Set as default</button>
+              <button type="button" className="text-danger" disabled={!workflow || !canDeleteTab || actionBusy} title={!canDeleteTab ? 'The last or default workflow cannot be deleted' : undefined} onClick={() => workflow && requestDelete(workflow.id)}><FiTrash2 /> Delete workflow</button>
+            </div>
+          </details>
+          <button type="button" className="btn-primary" disabled={!workflow || saving} onClick={() => void save()}><FiSave /> {saving ? 'Saving…' : 'Save workflow'}</button>
+        </div>
+      </header>
+      <div className="canvas-layout" ref={layoutRef}>
+      <ResizablePanel id="workers" sizing={sizing.workers} className="canvas-palette">
+        <div className="inspector-header"><h3>Workers</h3></div>
+        <Tabs value={workerListTab} onChange={setWorkerListTab} tabs={[{ id: 'chain', label: 'Chain' }, { id: 'after', label: 'After-run' }]} label="Worker lists" prefix="workers" />
+        <div className="palette-content" id="workers-content" role="tabpanel" aria-labelledby={`workers-tab-${workerListTab}`}>
+          <div hidden={workerListTab !== 'chain'}>
+            <button type="button" className="btn-secondary full-width" onClick={() => { addWorker(); updatePanel('inspector', { collapsed: false }); }}><FiPlus /> Add worker</button>
+            <div className="palette-worker-list">
+              {nodes.length === 0 && <p className="muted">Add your first worker to start a chain.</p>}
+              {nodes.map((node) => <button type="button" key={node.id} className={`palette-worker-item ${node.id === selectedId ? 'active' : ''}`} onClick={() => selectChainNode(node.id)} onContextMenu={(event) => handleNodeContextMenu(event, node.id)}>
+                <span className="item-icon"><FiCpu /></span><span className="item-info"><strong>{node.data.name}</strong><span>{adapterLabel(adapterCatalog, node.data.type)} · {node.data.model}</span></span>
+              </button>)}
+            </div>
           </div>
-          <div className="info-row">
-            <span className="muted">Execution</span>
-            <code>Snapshotted on run</code>
-          </div>
-          <div className="info-row">
-            <span className="muted">After-run</span>
-            <code>Independent, no handoffs</code>
+          <div hidden={workerListTab !== 'after'}>
+            <p className="muted">Independent workers scheduled after successful main runs.</p>
+            <button type="button" className="btn-secondary full-width" onClick={() => {
+              const id = `after-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+              setAfterRun((current) => [...current, { id, name: `After-run ${current.length + 1}`, type: 'agy', model: 'gemini-3.8-flash-low', effort: '', variant: '', instructions: defaultNewInstructions, ending_prompt: defaultEndingPrompt, handoff_prompt: '', handoff_enabled: false, skills: [], interval: 3 }]);
+              selectAfterRunWorker(id); setErrorMessage(null);
+            }}><FiPlus /> Add after-run worker</button>
+            <div className="palette-worker-list">{afterRun.map((worker) => <button type="button" className={`palette-worker-item ${worker.id === selectedAfterRunId ? 'active' : ''}`} key={worker.id} onClick={() => selectAfterRunWorker(worker.id)}>
+              <span className="item-icon"><FiClock /></span><span className="item-info"><strong>{worker.name}</strong><span>Every {worker.interval} successful runs</span></span>
+            </button>)}</div>
           </div>
         </div>
-
-        <div className="palette-actions">
-          <button
-            className="btn-secondary full-width"
-            disabled={saving}
-            onClick={() => void save()}
-          >
-            <FiSave /> {saving ? 'Saving…' : 'Save workflow'}
-          </button>
-        </div>
-      </aside>
+      </ResizablePanel>
 
       <div className="canvas-wrapper">
-        <div className="workflow-tabbar">
-          <div className="workflow-tabs" role="tablist" aria-label="Saved workflows">
-            {workflows.map((w) => (
-              <button
-                key={w.id}
-                type="button"
-                role="tab"
-                aria-selected={workflow ? w.id === workflow.id : false}
-                className={`workflow-tab ${workflow && w.id === workflow.id ? 'active' : ''}`}
-                onClick={() => requestSwitch(w.id)}
-                title={w.name}
-              >
-                <span className="workflow-tab-name">{w.name}</span>
-                {w.id === defaultWorkflowId && (
-                  <span className="default-marker" title="Default workflow — runs when queenctl submit omits --workflow">
-                    <FiStar /> Default
-                  </span>
-                )}
-                {workflow && w.id === workflow.id && isDirty && (
-                  <span className="dirty-dot" title="Unsaved changes">•</span>
-                )}
-              </button>
-            ))}
-            <button
-              type="button"
-              className="workflow-tab workflow-tab-new"
-              onClick={requestCreate}
-              disabled={actionBusy}
-              title="Create a new blank workflow"
-            >
-              <FiPlus /> New
-            </button>
-          </div>
-          {workflow && (
-            <div className="workflow-tab-actions">
-              {isDirty && <span className="unsaved-hint" title="This tab has unsaved changes">Unsaved changes</span>}
-              <button
-                type="button"
-                className="btn-sm btn-secondary"
-                onClick={() => openRenameWorkflow(workflow.id, workflow.name)}
-                disabled={actionBusy}
-              >
-                Rename
-              </button>
-              <button
-                type="button"
-                className="btn-sm btn-secondary"
-                onClick={() => void doSetDefault(workflow.id)}
-                disabled={isDefaultTab || actionBusy}
-                title={isDefaultTab ? 'This is already the default workflow' : 'Run this workflow when queenctl submit omits --workflow'}
-              >
-                Set as default
-              </button>
-              <button
-                type="button"
-                className="btn-sm btn-secondary text-danger"
-                onClick={() => requestDelete(workflow.id)}
-                disabled={!canDeleteTab || actionBusy}
-                title={
-                  workflows.length <= 1
-                    ? 'Cannot delete the last workflow'
-                    : isDefaultTab
-                      ? 'Choose another default before deleting this workflow'
-                      : `Delete workflow '${workflow.name}'`
-                }
-              >
-                Delete
-              </button>
-            </div>
-          )}
-        </div>
         <div className="canvas-toolbar">
-          <div className="toolbar-info">
-            <label htmlFor="workflow-name" className="control-label">Workflow name</label>
-            <input
-              id="workflow-name"
-              value={workflowName}
-              onChange={(e) => setWorkflowName(e.target.value)}
-            />
-            <span className="muted text-xs">
-              {nodes.length} {nodes.length === 1 ? 'worker' : 'workers'}
-            </span>
-            {saveMessage && <span className="badge badge-success"><FiCheck /> {saveMessage}</span>}
-          </div>
+          <button type="button" className="btn-secondary" onClick={() => { addWorker(); updatePanel('inspector', { collapsed: false }); }}><FiPlus /> Add worker</button>
+          <button type="button" className="btn-secondary" aria-expanded={!preferences.workers.collapsed} aria-controls="panel-workers" onClick={() => updatePanel('workers', { collapsed: !preferences.workers.collapsed })}><FiSidebar /> Workers</button>
+          {(selectedNode || selectedAfterRun) && preferences.inspector.collapsed && <button type="button" className="btn-secondary" onClick={() => updatePanel('inspector', { collapsed: false })}><FiCpu /> Worker settings</button>}
+          <span className="muted text-xs canvas-hint">Connect workers from left to right</span>
         </div>
 
         {workflowActionError && (
@@ -1369,7 +1190,9 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
           </div>
         )}
 
+        {!nodes.length && <div className="canvas-empty-state"><FiCpu /><h2>Start with a worker</h2><p className="muted">Add workers, connect your chain, and shape how the work gets done.</p></div>}
         <ReactFlow
+          onInit={setFlow}
           nodes={nodes}
           edges={edges.map((edge) => (edge as Edge & WorkflowEdge).kind === 'loop' ? { ...edge, type: 'repairLoop', data: { onConfigure: () => openLoopEditor(edge.id) } } : edge)}
           onNodesChange={onNodesChange}
@@ -1381,6 +1204,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
           }}
           onNodeContextMenu={(event, node) => handleNodeContextMenu(event, node.id)}
           onNodeDoubleClick={(_, node) => selectChainNode(node.id)}
+          onSelectionChange={({ nodes: selected }) => { if (selected.length === 1 && selected[0].id !== selectedId) selectChainNode(selected[0].id); }}
           onNodesDelete={handleNodesDelete}
           onPaneClick={() => setContextMenu(null)}
           onPaneContextMenu={(event) => {
@@ -1391,20 +1215,21 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
           fitView
-          minZoom={0.5}
+          fitViewOptions={{ padding: .08, maxZoom: 1 }}
+          minZoom={0.25}
           maxZoom={1.5}
         >
           <Background variant={BackgroundVariant.Dots} gap={16} size={1} />
           <Controls />
           <MiniMap
-            nodeColor={() => '#334155'}
-            maskColor="rgba(15, 23, 42, 0.6)"
-            style={{ backgroundColor: '#0f172a' }}
+            nodeColor={() => 'var(--border-medium)'}
+            maskColor="var(--minimap-mask)"
+            style={{ backgroundColor: 'var(--bg-panel)' }}
           />
         </ReactFlow>
       </div>
 
-      <aside className="node-inspector">
+      <ResizablePanel id="inspector" side="right" sizing={sizing.inspector} className="node-inspector">
         {selectedAfterRun ? (
           <>
             <div className="inspector-header">
@@ -1418,7 +1243,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                 <FiTrash2 />
               </button>
             </div>
-            <div className="inspector-content">
+            <InspectorFields afterRun key={selectedAfterRun.id}>
               <div className="info-card">
                 <div className="info-row">
                   <span className="muted">Execution</span>
@@ -1515,14 +1340,14 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                     const selectedMeta = adapterCatalog.find((a) => a.id === selectedAfterRun.type) || FALLBACK_ADAPTERS.find((a) => a.id === selectedAfterRun.type);
                     const entry = (modelCatalog[selectedAfterRun.type] || []).find((o) => o.id === selectedAfterRun.model);
                     const levels = entry?.efforts && entry.efforts.length > 0 ? entry.efforts : (selectedMeta?.effortLevels?.length ? selectedMeta.effortLevels : FALLBACK_CODEX_EFFORTS);
-                    const defaultLevel = entry?.default_effort || selectedMeta?.defaultEffort || (levels.includes('medium') ? 'medium' : levels[0]);
+                    const defaultLevel = entry?.default_effort || selectedMeta?.defaultEffort || null;
                     return (
                       <select
                         id="after-run-effort"
                         value={selectedAfterRun.effort || ''}
                         onChange={(e) => updateAfterRunWorker(selectedAfterRun.id, { effort: e.target.value })}
                       >
-                        <option value="">Auto (model default: {defaultLevel})</option>
+                        <option value="">{defaultLevel ? `Auto (model default: ${defaultLevel})` : `Auto (let ${selectedMeta?.label || 'the CLI'} decide)`}</option>
                         {levels.map((level) => (
                           <option key={level} value={level}>
                             {level}{level === defaultLevel ? ' (default)' : ''}
@@ -1574,12 +1399,12 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                 </div>
               )}
 
-              <div className="field-group">
+              <div className="field-group" data-section="instructions">
                 <div className="field-header">
                   <label htmlFor="after-run-instructions">Worker instructions</label>
                   <span className="muted text-xs">Prompt-guided behavior</span>
                 </div>
-                <textarea
+                <ExpandableTextarea
                   id="after-run-instructions"
                   rows={10}
                   className="code-font"
@@ -1588,12 +1413,12 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                 />
               </div>
 
-              <div className="field-group">
+              <div className="field-group" data-section="instructions">
                 <div className="field-header">
                   <label htmlFor="after-run-ending-prompt">Ending prompt</label>
                   <span className="muted text-xs">Injected at prompt end</span>
                 </div>
-                <textarea
+                <ExpandableTextarea
                   id="after-run-ending-prompt"
                   rows={4}
                   className="code-font"
@@ -1604,7 +1429,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                 <p className="text-xs muted">After-run workers never exchange handoffs, so there are no handoff controls here.</p>
               </div>
 
-              <div className="field-group">
+              <div className="field-group" data-section="skills">
                 <div className="field-header">
                   <label>Assigned skills</label>
                   <div className="field-header-actions">
@@ -1700,7 +1525,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   </div>
                 )}
               </div>
-            </div>
+            </InspectorFields>
           </>
         ) : selectedNode ? (
           <>
@@ -1715,17 +1540,17 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                 <FiTrash2 />
               </button>
             </div>
-            <div className="inspector-content">
+            <InspectorFields key={selectedNode.id}>
               <div className="field-group">
                 <button type="button" className="btn-secondary full-width" onClick={() => setTranscriptNode(selectedNode.data)}>
                   <FiFileText /> View transcripts
                 </button>
               </div>
-              <div className="field-group">
+              <div className="field-group" data-section="instructions">
                 <button type="button" className="btn-secondary full-width" disabled={previewLoading} onClick={() => void loadPromptPreview(selectedNode.id)}>{previewLoading ? 'Loading…' : 'Preview configured prompt'}</button>
                 {promptPreview && <details open><summary>Configured prompt · placeholders resolve at execution</summary><pre className="prompt-preview-block">{promptPreview}</pre></details>}
               </div>
-              <div className="field-group">
+              <div className="field-group" data-section="context">
                 <label>Additional upstream context</label>
                 <p className="text-xs muted">The enabled immediate predecessor and repair findings are included automatically. Select extra upstream workers here.</p>
                 {!chainOrder.length && <p className="text-xs muted">Connect the forward chain first.</p>}
@@ -1939,14 +1764,14 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                     const selectedMeta = adapterCatalog.find((a) => a.id === selectedNode.data.type) || FALLBACK_ADAPTERS.find((a) => a.id === selectedNode.data.type);
                     const entry = (modelCatalog[selectedNode.data.type] || []).find((o) => o.id === selectedNode.data.model);
                     const levels = entry?.efforts && entry.efforts.length > 0 ? entry.efforts : (selectedMeta?.effortLevels?.length ? selectedMeta.effortLevels : FALLBACK_CODEX_EFFORTS);
-                    const defaultLevel = entry?.default_effort || selectedMeta?.defaultEffort || (levels.includes('medium') ? 'medium' : levels[0]);
+                    const defaultLevel = entry?.default_effort || selectedMeta?.defaultEffort || null;
                     return (
                       <select
                         id="worker-effort"
                         value={selectedNode.data.effort || ''}
                         onChange={(e) => updateSelectedNode({ effort: e.target.value })}
                       >
-                        <option value="">Auto (model default: {defaultLevel})</option>
+                        <option value="">{defaultLevel ? `Auto (model default: ${defaultLevel})` : `Auto (let ${selectedMeta?.label || 'the CLI'} decide)`}</option>
                         {levels.map((level) => (
                           <option key={level} value={level}>
                             {level}{level === defaultLevel ? ' (default)' : ''}
@@ -1998,12 +1823,12 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                 </div>
               )}
 
-              <div className="field-group">
+              <div className="field-group" data-section="instructions">
                 <div className="field-header">
                   <label htmlFor="worker-instructions">Worker instructions</label>
                   <span className="muted text-xs">Prompt-guided behavior</span>
                 </div>
-                <textarea
+                <ExpandableTextarea
                   id="worker-instructions"
                   rows={10}
                   className="code-font"
@@ -2012,12 +1837,12 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                 />
               </div>
 
-              <div className="field-group">
+              <div className="field-group" data-section="context">
                 <div className="field-header">
                   <label htmlFor="worker-handoff-prompt">Handoff prompt</label>
                   <span className="muted text-xs">Plain language, auto-routed to JSON</span>
                 </div>
-                <textarea
+                <ExpandableTextarea
                   id="worker-handoff-prompt"
                   rows={4}
                   className="code-font"
@@ -2051,12 +1876,12 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   )}
               </div>
 
-              <div className="field-group">
+              <div className="field-group" data-section="context">
                 <div className="field-header">
                   <label htmlFor="worker-ending-prompt">Ending prompt</label>
                   <span className="muted text-xs">Injected at prompt end (CLI handoff guidance)</span>
                 </div>
-                <textarea
+                <ExpandableTextarea
                   id="worker-ending-prompt"
                   rows={4}
                   className="code-font"
@@ -2066,7 +1891,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                 />
               </div>
 
-              <div className="field-group">
+              <div className="field-group" data-section="skills">
                 <div className="field-header">
                   <label>Assigned skills</label>
                   <div className="field-header-actions">
@@ -2197,29 +2022,30 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   </pre>
                 </details>
               )}
-            </div>
+            </InspectorFields>
           </>
         ) : (
           <div className="inspector-content empty-inspector">
             <p className="muted">Select a worker on the canvas — or an after-run worker on the left — to configure its CLI, model ID, thinking level, ending prompt, skills, and instructions.</p>
           </div>
         )}
-      </aside>
+      </ResizablePanel>
+      </div>
 
-      {selectedLoop && <div className="modal-backdrop" onClick={() => setSelectedLoopId(null)}>
-        <section ref={loopDialogRef} className="modal-card repair-loop-dialog" role="dialog" aria-modal="true" aria-label="Configure repair loop" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === 'Escape') setSelectedLoopId(null); }}>
+      {selectedLoop && <ModalBackdrop className="modal-backdrop" onClick={() => setSelectedLoopId(null)}>
+        <section ref={loopDialogRef} className="modal-card repair-loop-dialog" aria-label="Configure repair loop" onClick={(event) => event.stopPropagation()}>
           <div className="modal-header"><h2>Repair loop</h2><button type="button" className="btn-icon-only" aria-label="Close loop editor" onClick={() => setSelectedLoopId(null)}><FiX /></button></div>
           <div className="modal-body">
             <p className="muted">{nodes.find((node) => node.id === selectedLoop.source)?.data.name} reviews, then sends repair findings to {nodes.find((node) => node.id === selectedLoop.target)?.data.name}.</p>
-            <div className="field-group"><label htmlFor="loop-criteria">Acceptance criteria</label><textarea autoFocus id="loop-criteria" rows={6} value={selectedLoop.criteria || ''} onChange={(event) => updateLoop({ criteria: event.target.value })} /></div>
+            <div className="field-group"><label htmlFor="loop-criteria">Acceptance criteria</label><ExpandableTextarea autoFocus id="loop-criteria" rows={6} value={selectedLoop.criteria || ''} onChange={(event) => updateLoop({ criteria: event.target.value })} /></div>
             <div className="field-group"><label htmlFor="loop-passes">Maximum total passes</label><input id="loop-passes" type="number" min={1} step={1} value={selectedLoop.max_passes ?? 3} onChange={(event) => updateLoop({ max_passes: Number(event.target.value) })} /><p className="text-xs muted">Includes the first pass. Completion ends the loop early.</p></div>
-            <div className="field-group"><label htmlFor="loop-checks">Optional machine checks (JSON array)</label><textarea id="loop-checks" rows={6} value={loopChecksText} onChange={(event) => { setLoopChecksText(event.target.value); try { const checks = JSON.parse(event.target.value); if (!Array.isArray(checks)) throw new Error('Checks must be an array.'); updateLoop({ acceptance_checks: checks }); setLoopEditorError(null); } catch (error) { setLoopEditorError(error instanceof Error ? error.message : 'Invalid checks JSON.'); } }} /><p className="text-xs muted">Existing check types: required_text, forbidden_text, expected_files, forbidden_files, allowed_changed_paths, git_diff_clean, verification_command. Each entry uses id, type, and config.</p></div>
+            <div className="field-group"><label htmlFor="loop-checks">Optional machine checks (JSON array)</label><ExpandableTextarea id="loop-checks" rows={6} value={loopChecksText} onChange={(event) => { setLoopChecksText(event.target.value); try { const checks = JSON.parse(event.target.value); if (!Array.isArray(checks)) throw new Error('Checks must be an array.'); updateLoop({ acceptance_checks: checks }); setLoopEditorError(null); } catch (error) { setLoopEditorError(error instanceof Error ? error.message : 'Invalid checks JSON.'); } }} /><p className="text-xs muted">Existing check types: required_text, forbidden_text, expected_files, forbidden_files, allowed_changed_paths, git_diff_clean, verification_command. Each entry uses id, type, and config.</p></div>
             {loopEditorError && <p role="alert" className="text-danger">{loopEditorError}</p>}
             <button type="button" className="btn-secondary" disabled={!!loopEditorError} onClick={() => setSelectedLoopId(null)}>Done</button>
             <button type="button" className="btn-secondary text-danger" onClick={() => { setEdges((current) => current.filter((edge) => edge.id !== selectedLoopId)); setSelectedLoopId(null); }}>Remove loop</button>
           </div>
         </section>
-      </div>}
+      </ModalBackdrop>}
       {transcriptNode && workflow && (
         <TranscriptDialog
           workflowId={workflow.id}
@@ -2270,7 +2096,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
       )}
 
       {renamingNode && (
-        <div className="modal-backdrop" onClick={() => setRenamingNode(null)}>
+        <ModalBackdrop className="modal-backdrop" onClick={() => setRenamingNode(null)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h4>Rename Worker</h4>
@@ -2315,11 +2141,11 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
               </div>
             </form>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
       {pendingAction && (
-        <div className="modal-backdrop" onClick={() => setPendingAction(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Unsaved workflow changes">
+        <ModalBackdrop className="modal-backdrop" onClick={() => setPendingAction(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()} aria-label="Unsaved workflow changes">
             <div className="modal-header">
               <h4>Unsaved changes</h4>
               <button
@@ -2367,12 +2193,12 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {confirmDeleteId && (
-        <div className="modal-backdrop" onClick={() => setConfirmDeleteId(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Delete workflow">
+        <ModalBackdrop className="modal-backdrop" onClick={() => setConfirmDeleteId(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()} aria-label="Delete workflow">
             <div className="modal-header">
               <h4>Delete workflow</h4>
               <button
@@ -2401,7 +2227,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
               </button>
               <button
                 type="button"
-                className="btn-primary"
+                className="btn-primary btn-danger"
                 onClick={() => void doDelete(confirmDeleteId)}
                 disabled={actionBusy}
               >
@@ -2409,12 +2235,12 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {renamingWorkflow && (
-        <div className="modal-backdrop" onClick={() => setRenamingWorkflow(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Rename workflow">
+        <ModalBackdrop className="modal-backdrop" onClick={() => setRenamingWorkflow(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()} aria-label="Rename workflow">
             <div className="modal-header">
               <h4>Rename Workflow</h4>
               <button
@@ -2459,7 +2285,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
               </div>
             </form>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
     </div>
   );
@@ -2525,29 +2351,6 @@ const TranscriptDialog: React.FC<{
   const requestRef = useRef(0);
   const historyRequestRef = useRef(0);
   const dialogRef = useRef<HTMLElement>(null);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
-
-  useEffect(() => {
-    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    dialogRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); }
-      if (event.key === 'Tab' && dialogRef.current) {
-        const focusable = [...dialogRef.current.querySelectorAll<HTMLElement>('button:not(:disabled), select:not(:disabled), [href], [tabindex]:not([tabindex="-1"])')];
-        if (focusable.length === 0) { event.preventDefault(); return; }
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-      previousFocus?.focus();
-    };
-  }, []);
 
   useEffect(() => {
     const requestId = ++historyRequestRef.current;
@@ -2660,8 +2463,8 @@ const TranscriptDialog: React.FC<{
   const events = detail?.events || [];
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <section ref={dialogRef} tabIndex={-1} className="modal-card transcript-dialog" role="dialog" aria-modal="true" aria-label={`${node.name} transcripts`} onClick={(event) => event.stopPropagation()}>
+    <ModalBackdrop className="modal-backdrop" onClick={onClose}>
+      <section ref={dialogRef} tabIndex={-1} className="modal-card transcript-dialog" aria-label={`${node.name} transcripts`} onClick={(event) => event.stopPropagation()}>
         <div className="modal-header">
           <div>
             <h2>{node.name} transcript</h2>
@@ -2739,7 +2542,7 @@ const TranscriptDialog: React.FC<{
           {!selectedJobId && !historyError && <p className="muted transcript-empty">This worker has no recorded runs yet.</p>}
         </div>
       </section>
-    </div>
+    </ModalBackdrop>
   );
 };
 
@@ -2759,7 +2562,7 @@ function parseStructuredResponse(content: string): { status: 'completed' | 'bloc
   } catch { return null; }
 }
 
-const TranscriptMarkdown: React.FC<{ content: string }> = ({ content }) => {
+export const TranscriptMarkdown: React.FC<{ content: string }> = ({ content }) => {
   const blocks: React.ReactNode[] = [];
   let paragraph: string[] = [];
   let list: string[] = [];

@@ -7,8 +7,6 @@ import { trackSession } from './session.js';
 
 const execFileAsync = promisify(execFile);
 
-export const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-
 export const AGY_DEFAULT_MODEL = 'gemini-3.8-flash-low';
 
 export function getAgyCommand() {
@@ -22,8 +20,8 @@ export function agyMetadata() {
     cli: 'agy',
     defaultModel: AGY_DEFAULT_MODEL,
     modelFormat: 'any',
-    supportsEffort: true,
-    effortLevels: [...AGY_EFFORTS],
+    supportsEffort: false,
+    effortLevels: [],
     defaultEffort: null,
     supportsResume: true,
     supportsVariant: false,
@@ -36,7 +34,7 @@ export function validateAgyWorker({ model, effort, variant } = {}, workerName = 
     return `Worker '${workerName}' must specify a model ID.`;
   }
   if (effort !== undefined && effort !== null && String(effort).trim() !== '') {
-    if (!AGY_EFFORTS.includes(effort)) return `Worker '${workerName}' has invalid AGY thinking level '${effort}'. Must be one of: ${AGY_EFFORTS.join(', ')}.`;
+    return `Worker '${workerName}' uses the AGY adapter, which does not support a separate effort setting. Select the desired thinking level through the model ID.`;
   }
   if (variant !== undefined && variant !== null && String(variant).trim() !== '') {
     return `Worker '${workerName}' uses the AGY adapter, which does not support an OpenCode variant. Remove variant or switch to the OpenCode adapter.`;
@@ -111,13 +109,13 @@ export function normalizeAgyUsage(value) {
   };
 }
 
-export function runAgy({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult }) {
+export function runAgy({ command, cwd, model, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult }) {
   return new Promise((resolve, reject) => {
     let child;
     try {
       child = spawn(command, [
         ...(resumeSessionId ? ['--conversation', resumeSessionId] : ['--new-project']),
-        ...(effort ? ['--effort', effort] : []), '--model', model || 'gemini-3.8-flash-low', '--mode', 'accept-edits',
+        '--model', model || 'gemini-3.8-flash-low', '--mode', 'accept-edits',
         '--input-format', 'stream-json', '--output-format', 'stream-json', '--print-timeout', timeoutLabel,
         ...(!getRecordedResult ? ['--json-schema', schemaPath] : []),
       ], { cwd, env: env || process.env, shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
