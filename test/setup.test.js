@@ -81,3 +81,13 @@ test('doctor reports each check with a fix, and fails while the service is down'
   assert.equal(upByName.workers.ok, false);
   assert.equal(up.out.ok, false);
 });
+
+test('workers get a queenctl launcher for this service first on their PATH', async (t) => {
+  const { root, env, q } = await fixture(t);
+  await q('service', 'start');
+  const bin = path.join(root, 'state', 'bin');
+  const launcher = path.join(bin, process.platform === 'win32' ? 'queenctl.cmd' : 'queenctl');
+  const { stdout } = await run(launcher, ['personality', 'list'], { env, shell: process.platform === 'win32' });
+  assert.equal(JSON.parse(stdout).active, 'default');
+  assert.match(await readFile(path.join(bin, 'queenctl.cmd'), 'utf8'), /cli\.js" %\*/);
+});

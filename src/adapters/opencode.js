@@ -1,18 +1,15 @@
 import { resolveWorkerCompletion } from './completion.js';
-import { execFile, spawn } from 'node:child_process';
-import { promisify } from 'node:util';
 import { devNull } from 'node:os';
 import { describeStop, killProcessTree, superviseWorker } from '../proc.js';
 import { aggregateUsageSamples } from '../usage.js';
 import { trackSession } from './session.js';
-
-const execFileAsync = promisify(execFile);
+import { execCli, spawnCli } from '../platform.js';
 
 function captureOpenCodeCommand(command, args, { cwd, env, timeoutMs, maxBuffer }) {
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn(command, args, {
+      child = spawnCli(command, args, {
         cwd,
         env: { ...(env || process.env), PWD: cwd },
         shell: false,
@@ -156,13 +153,13 @@ export async function listOpenCodeModels({ command, cwd, env, timeoutMs, maxBuff
   };
   let stdout;
   try {
-    ({ stdout } = await execFileAsync(cmd, ['models', '--verbose'], options));
+    ({ stdout } = await execCli(cmd, ['models', '--verbose'], options));
   } catch (error) {
     if (!/no such column:\s*project_id\b/i.test(`${error.stderr || ''}\n${error.stdout || ''}\n${error.message || ''}`)) throw error;
     // OpenCode 1.18.x may migrate a Git project through a removed workspace column.
     // Model discovery needs its configuration, not Git identity. Retain cwd and
     // provider configuration while preventing that migration on this retry only.
-    ({ stdout } = await execFileAsync(cmd, ['models', '--verbose'], {
+    ({ stdout } = await execCli(cmd, ['models', '--verbose'], {
       ...options,
       env: { ...options.env, GIT_DIR: devNull },
     }));
@@ -245,7 +242,7 @@ export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, t
       if (resumeSessionId) args.push('--session', resumeSessionId);
       if (variant) args.push('--variant', variant);
       args.push('--format', 'json', '--thinking', '--auto');
-      child = spawn(command, args, {
+      child = spawnCli(command, args, {
         cwd, env: { ...(env || process.env), PWD: cwd }, shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
       });
       onSpawn?.(child);

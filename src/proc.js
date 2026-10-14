@@ -14,10 +14,22 @@
 // sent within a short bounded grace window after the initial kill, which
 // keeps the theoretical PID/group-ID reuse window negligible.
 
+import { execFileSync } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
+
+// Windows has no process groups or SIGTERM for other processes: `taskkill /T
+// /F` ends the process and every descendant it can still find from it. Every
+// stop there is therefore immediate, and descendants of an already-exited
+// leader cannot be found.
+const isWindows = process.platform === 'win32';
+function taskkillTree(pid) {
+  try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); return true; }
+  catch { return false; }
+}
 
 export function killProcessTree(child, signal = 'SIGTERM') {
   if (!child || child.exitCode !== null || child.signalCode) return false;
+  if (isWindows) return typeof child.pid === 'number' && child.pid > 0 && taskkillTree(child.pid);
   try {
     if (typeof child.pid === 'number' && child.pid > 0) {
       process.kill(-child.pid, signal);
@@ -39,6 +51,7 @@ export function killProcessTree(child, signal = 'SIGTERM') {
 // within a short escalation window to avoid hitting a reused ID.
 export function killProcessGroup(pgid, signal = 'SIGTERM') {
   if (!Number.isInteger(pgid) || pgid <= 0) return false;
+  if (isWindows) return taskkillTree(pgid);
   try {
     process.kill(-pgid, signal);
     return true;
@@ -52,7 +65,7 @@ export function killProcessGroup(pgid, signal = 'SIGTERM') {
 export function processGroupAlive(pgid) {
   if (!Number.isInteger(pgid) || pgid <= 0) return false;
   try {
-    process.kill(-pgid, 0);
+    process.kill(isWindows ? pgid : -pgid, 0);
     return true;
   } catch (error) {
     if (error?.code === 'EPERM') return true;

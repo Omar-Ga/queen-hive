@@ -1,5 +1,8 @@
 // Operating-system differences in one place. Supported: Linux and Windows.
+import { execFile, spawn } from 'node:child_process';
 import { accessSync, constants as fsConstants, statSync } from 'node:fs';
+import os from 'node:os';
+import { promisify } from 'node:util';
 import path from 'node:path';
 
 export const isWindows = process.platform === 'win32';
@@ -38,4 +41,31 @@ export function commandInvocation(command, args, env = process.env) {
   if (!isWindows || !/\.(cmd|bat)$/i.test(file)) return { file, args, shell: false };
   const quote = (value) => `"${String(value).replace(/"/g, '""')}"`;
   return { file: quote(file), args: args.map(quote), shell: true };
+}
+
+// spawn()/execFile() for a worker CLI: the invocation above, and no console
+// window on Windows.
+export function spawnCli(command, args, options = {}) {
+  const call = commandInvocation(command, args, options.env || process.env);
+  return spawn(call.file, call.args, { ...options, shell: call.shell, windowsHide: true });
+}
+const execFileAsync = promisify(execFile);
+export function execCli(command, args, options = {}) {
+  const call = commandInvocation(command, args, options.env || process.env);
+  return execFileAsync(call.file, call.args, { ...options, shell: call.shell, windowsHide: true });
+}
+
+// A copy of env with dir first on PATH. Windows spells the variable `Path`.
+export function prependPath(env, dir) {
+  const key = Object.keys(env).find((name) => name.toUpperCase() === 'PATH') || 'PATH';
+  return { ...env, [key]: env[key] ? `${dir}${path.delimiter}${env[key]}` : dir };
+}
+
+// Where jobs, workflows and the token live unless QUEEN_DATA_DIR says
+// otherwise: ~/.local/state/queen-worker on Linux, %LOCALAPPDATA%\queen-worker
+// on Windows.
+export function defaultDataDir(env = process.env) {
+  return isWindows
+    ? path.join(env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'queen-worker')
+    : path.join(os.homedir(), '.local', 'state', 'queen-worker');
 }

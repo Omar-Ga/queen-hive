@@ -3587,6 +3587,37 @@ test('acceptance: allowed_changed_paths with baseline detects disallowed changes
   assert.ok(job.acceptance_results[0].evidence.includes('Disallowed new changes'));
 });
 
+test('acceptance: allowed_changed_paths entries cover whole folders, in either slash style', async (t) => {
+  const fx = await fixture(t, { agyDelayMs: 2000 });
+  const { execFileSync } = await import('node:child_process');
+  const workflow = { id: 'workflow-allowed-folders', name: 'Allowed Folders', nodes: [{ id: 'w1', name: 'Worker', type: 'agy', model: 'gemini-3.8-flash-low', instructions: 'Do work.' }], edges: [] };
+  await fx.request('/v1/gui/workflow', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ workflow }) });
+  const run = async (name, paths, touch) => {
+    const targetDir = path.join(fx.root, name);
+    await mkdir(path.join(targetDir, 'src', 'lib'), { recursive: true });
+    await mkdir(path.join(targetDir, 'srcx'), { recursive: true });
+    execFileSync('git', ['init'], { cwd: targetDir });
+    execFileSync('git', ['config', 'user.email', 'test@test.com'], { cwd: targetDir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: targetDir });
+    await writeFile(path.join(targetDir, 'src', 'lib', 'a.js'), 'a');
+    await writeFile(path.join(targetDir, 'srcx', 'b.js'), 'b');
+    execFileSync('git', ['add', '.'], { cwd: targetDir });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: targetDir });
+    const { body: accepted } = await fx.request('/v1/gui/jobs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+      work_order: 'Do the work.', submission_id: `sub-${name}`, project_root: targetDir,
+      acceptance_checks: [{ id: 'scope', type: 'allowed_changed_paths', config: { paths } }],
+    }) });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    for (const file of touch) await writeFile(path.join(targetDir, file), 'changed');
+    return waitJob(fx.request, accepted.job_id);
+  };
+  assert.equal((await run('inside', ['src'], ['src/lib/a.js', 'src/new.js'])).acceptance_status, 'passed');
+  assert.equal((await run('windows-style', ['src\\lib\\'], ['src/lib/a.js'])).acceptance_status, 'passed');
+  const outside = await run('outside', ['src'], ['srcx/b.js']);
+  assert.equal(outside.acceptance_status, 'failed');
+  assert.match(outside.acceptance_results[0].evidence, /Disallowed new changes: srcx\/b\.js/);
+});
+
 test('acceptance: cancel during verification_command leaves acceptance unknown', async (t) => {
   const fx = await fixture(t, { agyDelayMs: 1000 });
   const targetDir = path.join(fx.root, 'cancel-cmd-target');

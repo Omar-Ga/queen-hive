@@ -9,9 +9,10 @@ import { personalityCommand } from './cli-personality.js';
 import { installSkillCommand } from './cli-install.js';
 import { serviceCommand } from './cli-service.js';
 import { doctorCommand } from './cli-doctor.js';
+import { defaultDataDir } from './platform.js';
 
 const baseUrl = (process.env.QUEEN_URL || `http://127.0.0.1:${process.env.QUEEN_PORT || 4174}`).replace(/\/$/, '');
-const dataDir = path.resolve(process.env.QUEEN_DATA_DIR || path.join(os.homedir(), '.local', 'state', 'queen-worker'));
+const dataDir = path.resolve(process.env.QUEEN_DATA_DIR || defaultDataDir());
 const [command, ...args] = process.argv.slice(2);
 
 const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'canceled', 'interrupted']);

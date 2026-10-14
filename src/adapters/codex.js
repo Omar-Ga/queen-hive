@@ -1,10 +1,8 @@
 import { resolveWorkerCompletion } from './completion.js';
-import { execFile, spawn } from 'node:child_process';
-import { promisify } from 'node:util';
 import { describeStop, killProcessTree, superviseWorker } from '../proc.js';
 import { aggregateUsageSamples } from '../usage.js';
 import { trackSession } from './session.js';
-
+import { execCli, spawnCli } from '../platform.js';
 // Codex wraps provider errors as JSON text inside the event message; keep the
 // innermost human message, capped.
 function readableError(text) {
@@ -13,7 +11,6 @@ function readableError(text) {
   return String(message).slice(0, 500);
 }
 
-const execFileAsync = promisify(execFile);
 
 export const CODEX_DEFAULT_MODEL = 'gpt-6-luna';
 export const CODEX_DEFAULT_EFFORT = 'medium';
@@ -95,13 +92,13 @@ export async function listCodexModels({ command, timeoutMs } = {}) {
   const cmd = command || getCodexCommand();
   const timeout = timeoutMs ?? 15_000;
   try {
-    const { stdout } = await execFileAsync(cmd, ['debug', 'models'], { timeout });
+    const { stdout } = await execCli(cmd, ['debug', 'models'], { timeout });
     const models = parseCodexModelsOutput(stdout);
     if (models.length === 0) throw new Error('Codex reported no models.');
     return models;
   } catch (error) {
     // Fall back to the bundled catalog shipped with the binary (offline-safe).
-    const { stdout } = await execFileAsync(cmd, ['debug', 'models', '--bundled'], { timeout });
+    const { stdout } = await execCli(cmd, ['debug', 'models', '--bundled'], { timeout });
     const models = parseCodexModelsOutput(stdout);
     if (models.length === 0) throw error;
     return models;
@@ -118,7 +115,7 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
       args.push('--skip-git-repo-check', '--json', '--model', model || 'gpt-6-luna', '--config', `model_reasoning_effort=${reasoningEffort}`, ...(!getRecordedResult ? ['--output-schema', schemaPath] : []));
       if (resumeSessionId) args.push(resumeSessionId);
       args.push('-');
-      child = spawn(command, args, { cwd, env: env || process.env, shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      child = spawnCli(command, args, { cwd, env: env || process.env, shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
       onSpawn?.(child);
     } catch (error) {
       reject(new Error(`Could not start Codex: ${error.message}`));

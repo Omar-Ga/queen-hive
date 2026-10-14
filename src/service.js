@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer as createHttpServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
@@ -28,13 +28,14 @@ import { aggregateUsageSamples } from './usage.js';
 import { buildWorkerPrompt, prepareExecutionContext, publishExecutionOutputs } from './context.js';
 import { agentSummary, agentWorker, byOrder, loadCatalog, templateSummary, templateWorkflow } from './catalog.js';
 import { personalityListing, setActivePersonality } from './personality.js';
+import { defaultDataDir, findExecutable, isWindows, prependPath, spawnCli } from './platform.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const port = Number(process.env.QUEEN_PORT || 4174);
 const host = '127.0.0.1';
 const printTimeout = process.env.QUEEN_PRINT_TIMEOUT || '30m';
 const printTimeoutMs = parseDuration(printTimeout);
-const dataDir = path.resolve(process.env.QUEEN_DATA_DIR || path.join(os.homedir(), '.local', 'state', 'queen-worker'));
+const dataDir = path.resolve(process.env.QUEEN_DATA_DIR || defaultDataDir());
 // Shipped template agents and workflow templates; a broken catalog stops startup.
 const catalog = loadCatalog(path.join(rootDir, 'catalog'));
 const defaultInstructions = `You are a bounded, evidence-first project discovery worker.
@@ -157,6 +158,17 @@ await chmod(tokenPath, 0o600);
 const workerSchemaPath = path.join(dataDir, 'worker-result.schema.json');
 await writeFile(workerSchemaPath, JSON.stringify(workerOutputSchema, null, 2), { mode: 0o600 });
 await chmod(workerSchemaPath, 0o600);
+// Workers report through `queenctl`. This folder goes first on every worker's
+// PATH with a launcher for this service's own CLI, so workers find the right
+// one whether or not the user ran npm link, on Linux and Windows alike.
+const workerBinDir = path.join(dataDir, 'bin');
+await mkdir(workerBinDir, { recursive: true });
+{
+  const cli = fileURLToPath(new URL('./cli.js', import.meta.url));
+  await writeFile(path.join(workerBinDir, 'queenctl'), `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`, { mode: 0o755 });
+  await chmod(path.join(workerBinDir, 'queenctl'), 0o755);
+  await writeFile(path.join(workerBinDir, 'queenctl.cmd'), `@"${process.execPath}" "${cli}" %*\r\n`);
+}
 const schemaPath = path.join(dataDir, 'discovery-result.schema.json');
 await writeFile(schemaPath, JSON.stringify(outputSchema, null, 2), { mode: 0o600 });
 await chmod(schemaPath, 0o600);
@@ -1606,6 +1618,16 @@ async function pickDirectoryWithFileManager() {
     DISPLAY: process.env.DISPLAY || ':0',
   };
 
+  if (isWindows) {
+    // The standard folder dialog through PowerShell; an empty result is a cancel.
+    const script = 'Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; '
+      + "$d.Description = 'Choose Skill Directory'; $d.SelectedPath = $env:QUEEN_PICK_START; "
+      + "if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }";
+    const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-STA', '-Command', script],
+      { env: { ...process.env, QUEEN_PICK_START: canonicalProjectRoot }, timeout: 120_000, windowsHide: true });
+    return stdout.trim() || null;
+  }
+
   // Try zenity first
   try {
     const { stdout } = await execFileAsync('zenity', [
@@ -1941,6 +1963,12 @@ async function catalogAdapter(requested) {
 
 // Workers saved without a model. Such a workflow is a draft: it can be edited
 // and inspected but not submitted.
+// A check path that is absolute or climbs out of the target. Both separators
+// count: Windows accepts '/' too.
+function escapesTarget(p) {
+  return path.isAbsolute(p) || path.win32.isAbsolute(p) || /(^|[\\/])\.\.([\\/]|$)/.test(p);
+}
+
 function workersMissingModel(workflow) {
   return [...(workflow?.nodes || []), ...(workflow?.after_run || [])].filter((w) => !String(w?.model || '').trim());
 }
@@ -2388,7 +2416,7 @@ function validateAcceptanceChecks(checks) {
         if (typeof p !== 'string' || p.length === 0 || p.length > 500) {
           return { checks: null, error: `Check '${id}' paths must be non-empty strings (max 500 chars).` };
         }
-        if (path.isAbsolute(p) || p.startsWith('..') || p.includes('..' + path.sep)) {
+        if (escapesTarget(p)) {
           return { checks: null, error: `Check '${id}' paths must be relative and not traverse outside target.` };
         }
       }
@@ -2403,7 +2431,7 @@ function validateAcceptanceChecks(checks) {
         if (typeof p !== 'string' || p.length === 0 || p.length > 500) {
           return { checks: null, error: `Check '${id}' paths must be non-empty strings (max 500 chars).` };
         }
-        if (path.isAbsolute(p) || p.startsWith('..') || p.includes('..' + path.sep)) {
+        if (escapesTarget(p)) {
           return { checks: null, error: `Check '${id}' paths must be relative and not traverse outside target.` };
         }
       }
@@ -2430,7 +2458,7 @@ function validateAcceptanceChecks(checks) {
         if (typeof config.cwd !== 'string' || config.cwd.length === 0 || config.cwd.length > 500) {
           return { checks: null, error: `Check '${id}' cwd must be a relative path (max 500 chars).` };
         }
-        if (path.isAbsolute(config.cwd) || config.cwd.startsWith('..') || config.cwd.includes('..' + path.sep)) {
+        if (escapesTarget(config.cwd)) {
           return { checks: null, error: `Check '${id}' cwd must be relative and not traverse outside target.` };
         }
       }
@@ -2905,8 +2933,11 @@ async function runAcceptanceCheck(jobId, projectRoot, check, nodeRuns, baselineD
       }
 
       const allNewChanges = [...new Set([...newStaged, ...newUnstaged, ...newUntracked, ...contentChangedFiles])];
-      const allowedSet = new Set(check.config.paths);
-      const disallowed = allNewChanges.filter(f => !allowedSet.has(f));
+      // Each entry allows that file or everything under that folder. Git
+      // reports '/' separators on every OS, so Windows-style entries are
+      // normalised to match.
+      const allowed = check.config.paths.map((entry) => entry.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, ''));
+      const disallowed = allNewChanges.filter((file) => !allowed.some((entry) => entry === '' || entry === '.' || file === entry || file.startsWith(`${entry}/`)));
 
       const evidence = disallowed.length === 0
         ? `New changes since submission: ${allNewChanges.length} file(s), all within allowed paths. Note: gitignored files and external changes are not tracked.`
@@ -3190,7 +3221,8 @@ async function runAcceptanceCheck(jobId, projectRoot, check, nodeRuns, baselineD
 
       try {
         const result = await new Promise((resolve, reject) => {
-          const child = spawn(argv[0], argv.slice(1), {
+          // spawnCli: `npm` is npm.cmd on Windows, run through cmd.exe.
+          const child = spawnCli(argv[0], argv.slice(1), {
             cwd: resolvedCwd,
             timeout: timeoutMs,
             env: { ...process.env, QUEEN_JOB_ID: jobId },
@@ -3209,9 +3241,9 @@ async function runAcceptanceCheck(jobId, projectRoot, check, nodeRuns, baselineD
           const timer = setTimeout(() => {
             timedOut = true;
             // Kill the entire process tree
-            try { process.kill(-child.pid, 'SIGTERM'); } catch { child.kill('SIGTERM'); }
+            if (!killProcessGroup(child.pid, 'SIGTERM')) { try { child.kill('SIGTERM'); } catch {} }
             setTimeout(() => {
-              try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+              if (!killProcessGroup(child.pid, 'SIGKILL')) { try { child.kill('SIGKILL'); } catch {} }
             }, 2000);
           }, timeoutMs);
 
@@ -4032,7 +4064,7 @@ async function runJobOwned(jobId, claimedRoot) {
       persistExecution(jobId,nodeRuns[i]);
 
       const workerEnv = {
-        ...process.env,
+        ...prependPath(process.env, workerBinDir),
         ...context.env,
         QUEEN_JOB_ID: jobId,
         QUEEN_NODE_ID: worker.id,
@@ -4380,7 +4412,7 @@ async function runJobOwned(jobId, claimedRoot) {
       }
       const prompt = buildAfterRunPrompt(worker, row.work_order, jobId);
       const workerEnv = {
-        ...process.env,
+        ...prependPath(process.env, workerBinDir),
         QUEEN_JOB_ID: jobId,
         QUEEN_NODE_ID: worker.id,
         QUEEN_TOKEN: serviceToken,
@@ -4517,13 +4549,7 @@ async function runJobOwned(jobId, claimedRoot) {
 }
 
 async function adapterExecutable(command) {
-  try {
-    if (path.isAbsolute(command)) await access(command, fsConstants.X_OK);
-    else execFileSync('which', [command], { stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
-  }
+  return Boolean(findExecutable(command));
 }
 
 // Last-known model-discovery state without triggering fresh (slow, quota-adjacent)

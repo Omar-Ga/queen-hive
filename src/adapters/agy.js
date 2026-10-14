@@ -1,11 +1,8 @@
 import { resolveWorkerCompletion } from './completion.js';
-import { execFile, spawn } from 'node:child_process';
-import { promisify } from 'node:util';
 import { describeStop, killProcessTree, superviseWorker } from '../proc.js';
 import { aggregateUsageSamples } from '../usage.js';
 import { trackSession } from './session.js';
-
-const execFileAsync = promisify(execFile);
+import { execCli, spawnCli } from '../platform.js';
 
 export const AGY_DEFAULT_MODEL = 'gemini-3.8-flash-low';
 
@@ -70,7 +67,7 @@ export function parseAgyModelsOutput(output) {
 
 export async function listAgyModels({ command, timeoutMs } = {}) {
   const cmd = command || getAgyCommand();
-  const { stdout } = await execFileAsync(cmd, ['models'], { timeout: timeoutMs ?? 15_000 });
+  const { stdout } = await execCli(cmd, ['models'], { timeout: timeoutMs ?? 15_000 });
   const models = parseAgyModelsOutput(stdout);
   if (models.length === 0) throw new Error('AGY reported no models.');
   return models;
@@ -121,7 +118,7 @@ export function runAgy({ command, cwd, model, prompt, schemaPath, timeoutMs, tim
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn(command, [
+      child = spawnCli(command, [
         ...(resumeSessionId ? ['--conversation', resumeSessionId] : ['--new-project']),
         '--model', model || 'gemini-3.8-flash-low', '--mode', 'accept-edits',
         '--input-format', 'stream-json', '--output-format', 'stream-json', '--print-timeout', timeoutLabel,
