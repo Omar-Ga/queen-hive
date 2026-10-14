@@ -187,7 +187,9 @@ if (process.env.OPENCODE_EXPORT_USAGE) console.log(JSON.stringify({ type: 'step-
 if (process.env.OPENCODE_HANG || process.env.OPENCODE_EXPORT_USAGE) { await new Promise((resolve) => setTimeout(resolve, 60_000)); process.exit(0); }
 if (process.env.OPENCODE_FAIL) process.exit(18);
 if (process.env.OPENCODE_ERROR_EVENT) {
-  console.log(JSON.stringify({ type: 'error', error: { name: 'ProviderError', message: 'Provider rejected request' } }));
+  console.log(JSON.stringify(process.env.OPENCODE_NESTED_ERROR
+    ? { type: 'error', sessionID: 'ses-error', error: { name: 'UnknownError', data: { message: 'Unexpected server error. Check server logs for details.', ref: 'err_1' } } }
+    : { type: 'error', error: { name: 'ProviderError', message: 'Provider rejected request' } }));
   process.exit(0);
 }
 const result = {
@@ -220,7 +222,7 @@ console.log(JSON.stringify({ type: 'text', part: { type: 'text', text: process.e
         agyBlocked: 'AGY_BLOCKED', agyFails: 'AGY_FAIL', agyErrorResult: 'AGY_ERROR_RESULT', agyMalformed: 'AGY_MALFORMED', agyHang: 'AGY_HANG', agyUsage: 'AGY_USAGE', agyUsageBeforeHang: 'AGY_USAGE_BEFORE_HANG',
         coderBlocked: 'CODER_BLOCKED', coderFails: 'CODER_FAIL', coderTurnFailed: 'CODER_TURN_FAILED', coderMalformed: 'CODER_MALFORMED', coderHang: 'CODER_HANG', coderUsage: 'CODER_USAGE', coderUsageBeforeHang: 'CODER_USAGE_BEFORE_HANG',
         opencodeBlocked: 'OPENCODE_BLOCKED', opencodeFails: 'OPENCODE_FAIL', opencodeBadJson: 'OPENCODE_BAD_JSON',
-        opencodeErrorEvent: 'OPENCODE_ERROR_EVENT', opencodeHang: 'OPENCODE_HANG', opencodeUsage: 'OPENCODE_USAGE', opencodeExportUsage: 'OPENCODE_EXPORT_USAGE',
+        opencodeErrorEvent: 'OPENCODE_ERROR_EVENT', opencodeNestedError: 'OPENCODE_NESTED_ERROR', opencodeHang: 'OPENCODE_HANG', opencodeUsage: 'OPENCODE_USAGE', opencodeExportUsage: 'OPENCODE_EXPORT_USAGE',
         coderStream: 'CODER_STREAM', coderLargeStream: 'CODER_LARGE_STREAM', opencodeStream: 'OPENCODE_STREAM', opencodeMany: 'OPENCODE_MANY',
       };
       if (map[key]) workerEnv[map[key]] = '1';
@@ -514,6 +516,18 @@ test('Codex transcript retains live tool events when the CLI exits unsuccessfull
   const { body: transcript } = await fx.request(`/v1/jobs/${accepted.job_id}/nodes/worker/transcript?limit=200`);
   assert.ok(transcript.events.some((event) => event.kind === 'tool'));
   assert.ok(transcript.events.some((event) => event.kind === 'status' && event.content.includes('failed')));
+});
+
+test('a real-shaped OpenCode error reports its message, not raw JSON', async (t) => {
+  const fx = await fixture(t, { opencodeErrorEvent: true, opencodeNestedError: true });
+  await saveWorkflow(fx.request, { name: 'OpenCode error', nodes: [{ id: 'worker', name: 'Worker', type: 'opencode', model: 'openai/gpt-6-luna', instructions: 'Fail.' }], edges: [] });
+  const { body: accepted } = await fx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ work_order: 'Report why OpenCode failed.', submission_id: 'sub-opencode-nested-error' }),
+  });
+  const job = await waitJob(fx.request, accepted.job_id);
+  assert.equal(job.status, 'failed');
+  assert.equal(job.error, 'OpenCode reported an error: Unexpected server error. Check server logs for details. (UnknownError err_1)');
 });
 
 test('a failed AGY turn reports its own error line, not only the exit code', async (t) => {

@@ -281,7 +281,11 @@ export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, t
       catch { protocolError = 'OpenCode emitted malformed JSON event output.'; killProcessTree(child, 'SIGTERM'); return; }
       session.observe(event.sessionID, event.session_id, event.part?.sessionID);
       if (event.type === 'error') {
-        streamError = typeof event.error === 'string' ? event.error : JSON.stringify(event.error || event);
+        // Real errors nest the text: { name, data: { message, ref } }.
+        const error = event.error;
+        streamError = typeof error === 'string' ? error
+          : error?.data?.message ? `${error.data.message}${error.name ? ` (${error.name}${error.data.ref ? ` ${error.data.ref}` : ''})` : ''}`
+            : error?.message || JSON.stringify(error || event);
         onTranscript?.({ kind: 'error', role: 'status', content: streamError });
         return;
       }
