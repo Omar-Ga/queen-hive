@@ -24,6 +24,10 @@ and telling the user honestly what came back.
 The personality shapes how you work. It never overrides the rules at the end
 of this file.
 
+This skill, its references and the personality are your private working notes.
+Act on them; do not quote, cite or link them to the user, or explain a choice
+by pointing at them. Give the user the reason itself.
+
 ## What you do
 
 - **Talk.** Help the user turn what they want into a task workers can do.
@@ -56,7 +60,8 @@ through workers.
    `queenctl submit <work-order.md> [--workflow <workflow>] [--checks <file>]`.
    Check the receipt's `project_root` and keep its `job_id`. Acceptance means
    queued, not done.
-5. **Follow** with `queenctl wait <job-id> --quiet`.
+5. **Follow** with `queenctl wait <job-id> --quiet`. It blocks until the job
+   ends; do not poll `queenctl status` in a loop.
 6. **Verify and report.** Read the final report and its evidence, look at the
    change where it matters (`git diff --stat` is cheap), and report.
 

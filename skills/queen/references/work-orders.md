@@ -72,5 +72,7 @@ sensible choices where you were silent.
 - Could someone do this with only the file and the repository? Remove
   references to "what we discussed".
 - Does every requirement have a way to be checked?
+- Do the requirements agree with each other? An allowed input the return type
+  cannot represent, or two rules that collide, makes a worker stop.
 - Is the file outside the target directory, and are you in the target
   directory when you run `queenctl submit`?
