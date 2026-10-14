@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { FiAlertCircle, FiCheckCircle, FiClock, FiCpu, FiRefreshCw, FiTerminal, FiX, FiXCircle } from 'react-icons/fi';
+import { FiAlertCircle, FiCheckCircle, FiClock, FiCpu, FiRefreshCw, FiList, FiX, FiXCircle } from 'react-icons/fi';
 import type { AcceptanceResult, DispatcherSnapshot, Job, RunEvent } from '../../state/store';
 import { selectVisibleEvents } from '../../state/eventVisibility';
 import { workflowLabel } from '../../state/workflowTabs';
+import { ResizablePanel, Tabs, useLayout, useWorkspacePanels } from '../layout/Workspace';
+import { RunTranscript } from './RunTranscript';
 
 interface WorkOrderViewProps {
   jobs: Job[];
@@ -61,6 +63,13 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
   onSelectJob,
   onRefresh,
 }) => {
+  const { preferences, update: updatePanel } = useLayout();
+  const { ref: layoutRef, sizing } = useWorkspacePanels(['runs']);
+  const [tab, setTab] = useState('overview');
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const filteredJobs = jobs.filter((job) => (statusFilter === 'all' || job.status === statusFilter)
+    && `${job.work_order} ${workflowLabel(job)} ${job.job_id}`.toLocaleLowerCase().includes(search.toLocaleLowerCase()));
   const [selectedExecutionId, setSelectedExecutionId] = useState<string | null>(null);
   const [executionDetail, setExecutionDetail] = useState<Record<string, any> | null>(null);
   const [executionError, setExecutionError] = useState<string | null>(null);
@@ -242,35 +251,23 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
 
   return (
     <div className="runs-view-container">
-      <div className="runs-layout work-order-layout">
-        <section className="card cli-info-banner">
-          <div className="cli-info-content">
-            <span className="cli-info-icon"><FiTerminal /></span>
-            <div>
-              <h3>Run history</h3>
-              <p className="muted">
-                Submit work orders via the CLI surface:{' '}
-                <code>queenctl submit &lt;work-order.md&gt; [--submission-id &lt;id&gt;]</code>
-              </p>
-            </div>
+      <header className="editor-header"><h2>Runs</h2><div className="editor-header-actions">
+        {preferences.runs.collapsed && <button type="button" className="btn-secondary" onClick={() => updatePanel('runs', { collapsed: false })}><FiList /> Recent runs</button>}
+        <button type="button" className="btn-secondary" onClick={handleRefresh}><FiRefreshCw /> Refresh</button>
+      </div></header>
+      <div className="runs-layout" ref={layoutRef}>
+        <ResizablePanel id="runs" sizing={sizing.runs} className="jobs-card">
+          <div className="inspector-header"><h3>Recent runs <span className="muted">{jobs.length}</span></h3></div>
+          <div className="run-list-tools"><input aria-label="Search runs" placeholder="Search runs…" value={search} onChange={(event) => setSearch(event.target.value)} />
+            <select aria-label="Filter runs by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+              <option value="all">All statuses</option>{['running', 'queued', 'succeeded', 'failed', 'canceled', 'interrupted'].map((status) => <option key={status} value={status}>{status[0].toUpperCase() + status.slice(1)}</option>)}
+            </select>
           </div>
-        </section>
-
-        <section className="card jobs-card">
-          <div className="section-heading">
-            <div>
-              <p className="eyebrow">Work orders</p>
-              <h2>Execution history ({jobs.length})</h2>
-            </div>
-            <button className="btn-secondary btn-sm" onClick={handleRefresh}>
-              <FiRefreshCw /> Refresh
-            </button>
-          </div>
-          {jobs.length === 0 ? (
-            <p className="muted">No work orders have been submitted yet.</p>
+          {filteredJobs.length === 0 ? (
+            <p className="empty-list muted">{jobs.length ? 'No runs match your filters.' : 'No work orders have been submitted yet.'}</p>
           ) : (
             <div className="job-list">
-              {jobs.map((job) => (
+              {filteredJobs.map((job) => (
                 <button
                   key={job.job_id}
                   className={`job-list-item ${job.job_id === activeJobId ? 'active' : ''}`}
@@ -283,23 +280,25 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
                     {workflowLabel(job)}
                   </span>
                   {statusLabel(job.status)}
-                  <code>{job.job_id.slice(0, 8)}</code>
+                  <time className="text-xs muted">{new Date(job.created_at).toLocaleDateString()}</time>
                 </button>
               ))}
             </div>
           )}
-        </section>
+        </ResizablePanel>
 
         {activeJobData && (
-          <section className="card job-detail-card">
+          <section className="job-detail-card">
             <div className="section-heading">
               <div>
                 <p className="eyebrow">Job execution</p>
-                <h2>{activeJobData.activity || 'Work order'}</h2>
+                <h2>{activeJobData.work_order.split('\n').find((line) => line.trim())?.replace(/^#+\s*/, '') || 'Work order'}</h2>
               </div>
               {statusLabel(activeJobData.status)}
             </div>
 
+            <Tabs value={tab} onChange={setTab} tabs={[{ id: 'overview', label: 'Overview' }, { id: 'executions', label: 'Executions' }, { id: 'transcript', label: 'Transcript' }, { id: 'details', label: 'Details' }]} label="Run details" prefix="run" />
+            <div id="run-content" role="tabpanel" aria-labelledby={`run-tab-${tab}`} className="run-detail-content">
             {(activeJobData.status === 'queued' || activeJobData.status === 'running') && (
               <div className="meta-row">
                 <button
@@ -314,6 +313,23 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
               </div>
             )}
 
+            <div hidden={tab !== 'overview'} className="run-overview">
+              <section className="progress-overview">
+                <div><h3>{activeJobData.activity || (activeJobData.status === 'succeeded' ? 'Work completed' : 'Run progress')}</h3><p className="muted">{workflowLabel(activeJobData)}</p></div>
+                <div className="worker-progress">{(activeJobData.node_runs || []).map((worker, index) => <div key={worker.id} className={`progress-step ${worker.status}`}><span className="progress-step-icon">{worker.status === 'succeeded' ? <FiCheckCircle /> : worker.status === 'running' ? <span className="spinner-dot" /> : index + 1}</span><strong>{worker.name}</strong><span className="muted text-xs">{worker.status}</span></div>)}</div>
+              </section>
+              <div className="overview-grid">
+                <section className="overview-card"><h3>Latest activity</h3><p>{String(trailEvents.at(-1)?.payload?.display || activeJobData.activity || 'Waiting for worker activity.')}</p></section>
+                <section className="overview-card"><h3>Run summary</h3><dl><dt>Workflow</dt><dd>{workflowLabel(activeJobData)}</dd><dt>Started</dt><dd>{new Date(activeJobData.created_at).toLocaleString()}</dd><dt>Target</dt><dd><code>{activeJobData.project_root}</code></dd></dl></section>
+              </div>
+              {(activeJobData.result || activeJobData.node_runs?.some((worker) => worker.result)) && <section className="overview-card"><h3>Latest result</h3><pre className="output-box">{typeof activeJobData.result === 'string' ? activeJobData.result : [...(activeJobData.node_runs || [])].reverse().find((worker) => worker.result)?.result || JSON.stringify(activeJobData.result, null, 2)}</pre></section>}
+              <section className="overview-card"><h3>Recent events</h3>
+                {visibleEvents === null ? <p className="muted">Loading events…</p> : !visibleEvents.length ? <p className="muted">No recorded events yet.</p> : <div className="recent-events">{visibleEvents.slice(-5).reverse().map((event) => <div key={event.seq}><time className="muted text-xs">{formatTime(event.at)}</time><span>{String(event.payload?.display || event.type)}</span></div>)}</div>}
+                {showTruncated && <p className="notice">Event history exceeds the display limit. Inspect the full record through the CLI.</p>}
+              </section>
+            </div>
+            <div hidden={tab !== 'transcript'}><RunTranscript job={activeJobData} active={tab === 'transcript'} key={activeJobData.job_id} /></div>
+            <div hidden={tab !== 'details'} className="run-section">
             <div className="meta-row">
               <span className="muted text-xs">Job ID</span>
               <code className="text-xs">{activeJobData.job_id}</code>
@@ -331,6 +347,9 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
             </div>
 
             {activeJobData.workspace_path && <div className="result-block"><h3>Shared job folder</h3><code className="text-xs">{activeJobData.workspace_path}</code></div>}
+
+            </div>
+            <div hidden={tab !== 'overview'} className="run-section">
             {activeJobData.loop && <div className="result-block">
               <h3>Repair loop</h3>
               <p>Pass {activeJobData.loop.pass ?? 1} / {activeJobData.loop.max_passes ?? 3} · {activeJobData.loop.status || activeJobData.status}</p>
@@ -341,6 +360,9 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
                 {(round.acceptance_results || round.check_results || []).map((result: AcceptanceResult) => <AcceptanceResultCard key={result.check_id} result={result} />)}
               </details>)}
             </div>}
+
+            </div>
+            <div hidden={tab !== 'executions'} className="run-section">
             {!!activeJobData.executions?.length && <div className="result-block">
               <h3>Worker executions</h3>
               <div className="chain-node-list">{activeJobData.executions.map((execution) => <button type="button" className="btn-secondary execution-history-row" key={execution.execution_id} aria-pressed={selectedExecutionId === execution.execution_id} onClick={() => setSelectedExecutionId(execution.execution_id)}>
@@ -360,6 +382,9 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
               </div>}
             </div>}
 
+
+            </div>
+            <div hidden={tab !== 'details'} className="run-section">
             {dispatcher && (
               <div className="meta-row">
                 <span className="muted text-xs">Capacity</span>
@@ -383,6 +408,9 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
               <pre className="saved-work-order">{activeJobData.work_order}</pre>
             </div>
 
+
+            </div>
+            <div hidden={tab !== 'overview'} className="run-section">
             {activeJobData.error && (
               <div className="job-error" role="alert">
                 <strong><FiAlertCircle /> Workflow stopped with error</strong>
@@ -390,6 +418,9 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
               </div>
             )}
 
+
+            </div>
+            <div hidden={tab !== 'executions'} className="run-section">
             <div className="chain-progress-section">
               <h3>Run timeline</h3>
               {showTruncated && (
@@ -512,6 +543,9 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
               )}
             </div>
 
+
+            </div>
+            <div hidden={tab !== 'overview'} className="run-section">
             {activeJobData.after_run_warnings && activeJobData.after_run_warnings.length > 0 && (
               <div className="job-error" role="alert">
                 <strong><FiAlertCircle /> After-run warnings ({activeJobData.after_run_warnings.length})</strong>
@@ -521,6 +555,9 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
               </div>
             )}
 
+
+            </div>
+            <div hidden={tab !== 'executions'} className="run-section">
             <div className="chain-progress-section">
               <h3>After-run workers</h3>
               {!activeJobData.after_run_runs || activeJobData.after_run_runs.length === 0 ? (
@@ -567,6 +604,9 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
               )}
             </div>
 
+
+            </div>
+            <div hidden={tab !== 'overview'} className="run-section">
             {activeJobData.acceptance_status && (
               <div className="chain-progress-section">
                 <h3>Acceptance verification</h3>
@@ -595,8 +635,12 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
                 )}
               </div>
             )}
+            </div>
+
+            </div>
           </section>
         )}
+        {!activeJobData && <div className="empty-workspace"><FiClock /><h2>Your work, in motion</h2><p className="muted">Select a run to inspect its progress and results.</p><p className="muted">Submit a work order from your target directory:</p><code>queenctl submit &lt;work-order.md&gt;</code></div>}
       </div>
     </div>
   );

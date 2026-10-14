@@ -69,7 +69,7 @@ Templates carry no model. The user chooses; when asked for a suggestion:
   three shipped adapters can.
 
 Model syntax on the command line is `<adapter>:<model>[@<level>]`, for example
-`agy:gemini-3.8-flash-medium@medium` or `opencode:provider/model@high`. The
+`agy:gemini-3.8-flash-medium`, `codex:gpt-6-luna@high` or `opencode:provider/model@high`. The
 level is the adapter's thinking level and may be omitted.
 
 ## What a run costs

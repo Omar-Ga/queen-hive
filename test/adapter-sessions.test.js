@@ -106,7 +106,7 @@ for (const type of Object.keys(ids)) {
     assert.ok(!args.includes('--last') && !args.includes('--continue') && !args.includes('--fork'));
     if (type === 'agy') {
       assert.ok(!args.includes('--new-project'));
-      assert.equal(args[args.indexOf('--effort') + 1], 'high');
+      assert.ok(!args.includes('--effort'), 'legacy AGY effort must not override the selected model on resume');
     }
   });
 
@@ -119,13 +119,14 @@ for (const type of Object.keys(ids)) {
   });
 }
 
-test('AGY fresh calls preserve unspecified effort and report invocation usage', async (t) => {
+test('AGY fresh calls ignore legacy effort, preserve the selected model, and report invocation usage', async (t) => {
   const counters = { input_tokens: 10, output_tokens: 3, thinking_tokens: 2, cache_read_tokens: 4, cache_write_tokens: 1 };
   const fx = await fixture(t, 'agy', [ids.agy('agy-one'), { event: 'step_update', step_update: { id: 'step-one', usage: counters } }, { ...finals.agy, usage: counters }]);
-  await fx.run();
+  await fx.run({ model: 'gemini-3.8-flash-high', effort: 'low' });
   const args = await fx.args();
   assert.ok(args.includes('--new-project'));
   assert.ok(!args.includes('--effort'));
+  assert.equal(args[args.indexOf('--model') + 1], 'gemini-3.8-flash-high');
   assert.equal(fx.usage[0].accounting_scope, 'execution');
   assert.equal(fx.usage[0].input_tokens, 14);
   assert.equal(fx.usage[0].output_tokens, 5);

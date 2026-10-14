@@ -104,9 +104,9 @@ test('editing commands change one thing and keep the chain linear', async (t) =>
   const { q, root } = await fixture(t);
   await q('workflow', 'create', '--from', 'code-review', '--name', 'Edit me');
 
-  let wf = await q('workflow', 'add', 'Edit me', 'scout', '--first', '--model', 'agy:gemini-3.8-flash-low@low');
+  let wf = await q('workflow', 'add', 'Edit me', 'scout', '--first', '--model', 'agy:gemini-3.8-flash-low');
   assert.deepEqual(ids(wf.chain), ['scout', 'coder', 'reviewer']);
-  assert.deepEqual(wf.chain[0], { id: 'scout', name: 'Scout', adapter: 'agy', model: 'gemini-3.8-flash-low', effort: 'low' });
+  assert.deepEqual(wf.chain[0], { id: 'scout', name: 'Scout', adapter: 'agy', model: 'gemini-3.8-flash-low' });
 
   wf = await q('workflow', 'add', 'Edit me', 'reporter');
   assert.deepEqual(ids(wf.chain), ['scout', 'coder', 'reviewer', 'reporter']);

@@ -37,7 +37,7 @@ queenctl workflow delete <workflow>           # not the default, not the last on
 ```
 
 `--model` without a worker name applies to every worker; `coder=...` targets
-one. Repeat the flag to mix: `--model agy:fast-model --model reviewer=agy:fast-model@high`.
+one. Repeat the flag to mix: `--model agy:fast-model --model reviewer=codex:strong-model@high`.
 
 `workflow add` appends to the end of the chain unless `--after` or `--first`
 is given. An after-run agent goes to the after-run list instead and takes
@@ -50,7 +50,7 @@ is given. An after-run agent goes to the after-run list instead and takes
 | `model=<adapter>:<model>[@<level>]` | Adapter, model and thinking level together |
 | `model=<id>` | Model only; adapter unchanged |
 | `adapter=<type>` | Switch CLI. Clears the model, so set one next |
-| `effort=<level>` / `variant=<level>` | Thinking level (AGY and Codex use effort; OpenCode uses variant) |
+| `effort=<level>` / `variant=<level>` | Thinking level (Codex uses effort, OpenCode uses variant; AGY sets it through the model ID) |
 | `name=<text>` | Display name |
 | `handoff=on\|off` | Whether this worker passes a handoff to the next |
 | `context=<id>,<id>` | Extra earlier workers whose handoffs this worker also receives. Empty clears |

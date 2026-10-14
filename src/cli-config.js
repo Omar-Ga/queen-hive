@@ -103,7 +103,7 @@ export async function configCommand(command, args, { request, resolveWorkflow, r
     const eq = text.indexOf('=');
     if (allowWorker && eq > 0 && !text.slice(0, eq).includes(':')) { worker = text.slice(0, eq); rest = text.slice(eq + 1); }
     const colon = rest.indexOf(':');
-    if (colon < 1) fail(`Model '${text}' must look like adapter:model, for example agy:gemini-3.8-flash-medium@medium.`);
+    if (colon < 1) fail(`Model '${text}' must look like adapter:model, for example agy:gemini-3.8-flash-medium or codex:gpt-6-luna@high.`);
     const type = rest.slice(0, colon);
     const meta = await adapterMeta(type);
     let model = rest.slice(colon + 1);

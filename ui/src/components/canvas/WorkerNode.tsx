@@ -1,20 +1,22 @@
 import React from 'react';
-import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { FiAlertCircle, FiCheckCircle, FiCpu, FiLoader, FiTrash2 } from 'react-icons/fi';
+import { Handle, Position, useStore, type NodeProps } from '@xyflow/react';
+import { FiAlertCircle, FiCheckCircle, FiClock, FiCpu, FiLoader, FiTrash2 } from 'react-icons/fi';
 import type { WorkerNodeData } from '../../state/store';
 
 export const WorkerNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const node = data as unknown as WorkerNodeData;
-  const icon = node.status === 'running' || node.status === 'pending'
+  const zoom = useStore((state) => state.transform[2]);
+  const textScale = Math.min(1.5, Math.max(1, .85 / zoom));
+  const icon = node.status === 'running'
     ? <FiLoader className="spinner-icon" size={15} />
     : node.status === 'succeeded'
       ? <FiCheckCircle className="checkmark-icon" size={15} />
       : node.status === 'failed'
         ? <FiAlertCircle style={{ color: 'var(--accent-rose)' }} size={15} />
-        : <FiCpu size={15} />;
+        : node.status === 'pending' ? <FiClock size={15} /> : <FiCpu size={15} />;
 
   return (
-    <div className={`worker-node-card ${selected ? 'selected' : ''} ${node.status || 'idle'}`}>
+    <div className={`worker-node-card ${selected ? 'selected' : ''} ${node.status || 'idle'}`} style={{ '--node-text-scale': textScale } as React.CSSProperties}>
       <Handle type="target" position={Position.Left} id="input" style={{ left: -7, top: '50%', transform: 'translateY(-50%)' }} />
       <div className="worker-node-header">
         <div
@@ -59,14 +61,15 @@ export const WorkerNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         </div>
         <div className="node-meta-line">
           <span>Model</span>
-          <code>{node.model}</code>
+          <code title={node.model}>{node.model}</code>
         </div>
-        {(node.type === 'codex' || node.type === 'opencode' || node.effort?.trim() || node.variant?.trim()) && (
+        {(node.type === 'codex' || node.type === 'opencode') && (
           <div className="node-meta-line">
             <span>Thinking</span>
             <code>{node.effort?.trim() || node.variant?.trim() || 'auto'}</code>
           </div>
         )}
+        <span className={`job-status node-live-status ${node.status || 'idle'}`}>{node.status || 'idle'}</span>
         {node.result && (
           <div className="node-summary-box">
             {typeof node.result === 'string' ? node.result.slice(0, 100) : JSON.stringify(node.result).slice(0, 100)}

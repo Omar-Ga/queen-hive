@@ -247,7 +247,8 @@ test('adapter metadata exposes the three runtimes with capabilities', async (t) 
   const ids = body.adapters.map((a) => a.id).sort();
   assert.deepEqual(ids, ['agy', 'codex', 'opencode']);
   const byId = Object.fromEntries(body.adapters.map((a) => [a.id, a]));
-  assert.equal(byId.agy.supportsEffort, true);
+  assert.equal(byId.agy.supportsEffort, false);
+  assert.deepEqual(byId.agy.effortLevels, []);
   assert.equal(byId.agy.supportsVariant, false);
   assert.equal(byId.codex.supportsEffort, true);
   assert.deepEqual(byId.codex.effortLevels, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
@@ -260,13 +261,44 @@ test('adapter metadata exposes the three runtimes with capabilities', async (t) 
   assert.deepEqual(Object.keys(health.adapters).sort(), ['agy', 'codex', 'opencode']);
 });
 
+test('legacy AGY effort fields load without controls and cannot override model-selected thinking', async (t) => {
+  const fx = await fixture(t);
+  const { body: saved } = await saveWorkflow(fx.request, {
+    id: 'agy-model-thinking', name: 'Model-selected thinking', version: 1, active: true,
+    nodes: [{ id: 'main', name: 'Main', type: 'agy', model: 'gemini-3.8-flash-high', instructions: 'Inspect.' }],
+    edges: [],
+    after_run: [{ id: 'after', name: 'After', type: 'agy', model: 'gemini-3.8-flash-medium', instructions: 'Review.', interval: 1 }],
+  });
+  for (const id of ['main', 'after']) {
+    const file = path.join(fx.root, 'state', 'workers', saved.workflow.id, id, 'manifest.json');
+    const manifest = JSON.parse(await readFile(file, 'utf8'));
+    await writeFile(file, JSON.stringify({ ...manifest, effort: 'low' }));
+  }
+  const { body: context } = await fx.request('/v1/gui/context');
+  assert.equal(context.workflow.nodes[0].effort, '');
+  assert.equal(context.workflow.nodes[0].model, 'gemini-3.8-flash-high');
+  assert.equal(context.workflow.after_run[0].effort, '');
+  assert.equal(context.workflow.after_run[0].model, 'gemini-3.8-flash-medium');
+  const { response, body: accepted } = await fx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ work_order: 'Use model-selected AGY thinking.' }),
+  });
+  assert.equal(response.status, 202);
+  const job = await waitJob(fx.request, accepted.job_id);
+  assert.equal(job.status, 'succeeded');
+  assert.equal(job.node_runs[0].effort, null);
+  const executions = (await readFile(path.join(fx.root, 'capture', 'executions.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.ok(executions.every((execution) => !execution.args.includes('--effort')));
+  assert.equal(executions[0].args[executions[0].args.indexOf('--model') + 1], 'gemini-3.8-flash-high');
+});
+
 test('unsupported options are rejected with actionable errors', async (t) => {
   const fx = await fixture(t);
   const cases = [
     {
-      name: 'invalid effort on agy',
-      node: { id: 'w1', name: 'Agy', type: 'agy', model: 'gemini-3.8-flash-low', effort: 'ultra', instructions: 'Do.' },
-      match: /invalid.*thinking|effort/i,
+      name: 'separate effort on agy',
+      node: { id: 'w1', name: 'Agy', type: 'agy', model: 'gemini-3.8-flash-high', effort: 'low', instructions: 'Do.' },
+      match: /does not support.*effort/i,
     },
     {
       name: 'variant on agy',

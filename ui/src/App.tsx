@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { FiClock, FiShare2 } from 'react-icons/fi';
+import { FiClock, FiShare2, FiMoon, FiSun, FiRotateCcw } from 'react-icons/fi';
 import { FaCrown } from 'react-icons/fa';
 import { WorkflowCanvas } from './components/canvas/WorkflowCanvas';
 import { WorkOrderView } from './components/runs/WorkOrderView';
@@ -12,6 +12,7 @@ import {
   suggestWorkflowName,
 } from './state/workflowTabs';
 import './styles/theme.css';
+import { ResizablePanel, useLayout } from './components/layout/Workspace';
 
 async function throwForWorkflowResponse(response: Response, fallback: string): Promise<never> {
   let message = fallback;
@@ -23,6 +24,14 @@ async function throwForWorkflowResponse(response: Response, fallback: string): P
 }
 
 export const App: React.FC = () => {
+  const { reset } = useLayout();
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try { return localStorage.getItem('queen.theme') === 'light' ? 'light' : 'dark'; } catch { return 'dark'; }
+  });
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem('queen.theme', theme); } catch { /* storage is optional */ }
+  }, [theme]);
   const [activeView, setActiveView] = useState<'canvas' | 'runs'>('canvas');
   const [projectRoot, setProjectRoot] = useState('Connecting…');
   const [healthStatus, setHealthStatus] = useState<'ready' | 'failed' | 'connecting'>('connecting');
@@ -238,45 +247,29 @@ export const App: React.FC = () => {
 
   return (
     <>
-      <header className="topbar">
-        <div className="brand-group">
-          <div className="brand-icon"><FaCrown /></div>
-          <div>
-            <h1 className="brand-title">Queen Orchestrator</h1>
-            <p className="brand-subtitle">Worker chains</p>
-          </div>
-        </div>
-        <div className="project-info">
-          <span className="control-label">Default target directory</span>
-          <span className="project-path" title={projectRoot}>{projectRoot}</span>
-        </div>
-        <nav className="nav-tabs">
-          <button
-            className={`nav-tab ${activeView === 'canvas' ? 'active' : ''}`}
-            onClick={() => setActiveView('canvas')}
-          >
-            <FiShare2 /> Workflow
-          </button>
-          <button
-            className={`nav-tab ${activeView === 'runs' ? 'active' : ''}`}
-            onClick={() => setActiveView('runs')}
-          >
-            <FiClock /> Run history
-          </button>
+      <ResizablePanel id="navigation" rail className="app-sidebar">
+        <div className="brand-group"><div className="brand-icon"><FaCrown /></div><h1 className="brand-title">Queen</h1></div>
+        <nav className="primary-navigation" aria-label="Primary navigation">
+          <button type="button" className={`nav-tab ${activeView === 'canvas' ? 'active' : ''}`} aria-current={activeView === 'canvas' ? 'page' : undefined} title="Workflows" onClick={() => setActiveView('canvas')}><FiShare2 /><span>Workflows</span></button>
+          <button type="button" className={`nav-tab ${activeView === 'runs' ? 'active' : ''}`} aria-current={activeView === 'runs' ? 'page' : undefined} title="Runs" onClick={() => setActiveView('runs')}><FiClock /><span>Runs</span></button>
         </nav>
-        <div className={`health ${healthStatus}`} title={healthNote || undefined}>
-          <span className="health-dot" aria-hidden="true" />
-          <span>{healthStatus === 'ready' ? 'Service ready' : healthStatus === 'failed' ? 'Disconnected' : 'Connecting…'}</span>
-          {healthStatus === 'ready' && adapterHealth && (
-            <span className="muted text-xs" title="Local executable presence and model-listing discovery only — not provider account or quota health.">
-              {Object.entries(adapterHealth).map(([name, adapter]) => (
-                <span key={name} style={{ marginLeft: 8 }}>
-                  {name} {adapter.executable ? (adapter.discovery?.checked ? (adapter.discovery.ok ? '✓' : '⚠') : '○') : '✗'}
-                </span>
-              ))}
-            </span>
-          )}
+        <div className="sidebar-bottom">
+          <button type="button" className="theme-toggle" title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`} onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
+            {theme === 'dark' ? <FiMoon /> : <FiSun />}<span>{theme === 'dark' ? 'Dark' : 'Light'} mode</span>
+          </button>
+          <button type="button" className="layout-reset" title="Reset layout" aria-label="Reset layout" onClick={reset}><FiRotateCcw /><span>Reset layout</span></button>
         </div>
+      </ResizablePanel>
+      <div className="app-workspace">
+      <header className="workspace-topbar">
+        <div className="project-info"><span className="control-label">Default target</span><span className="project-path" title={projectRoot}>{projectRoot}</span></div>
+        <details className={`health ${healthStatus}`}>
+          <summary><span className="health-dot" aria-hidden="true" />{healthStatus === 'ready' ? 'Queen is ready' : healthStatus === 'failed' ? 'Disconnected' : 'Connecting…'}</summary>
+          <div className="health-popover"><strong>Local service</strong>{healthNote && <p>{healthNote}</p>}
+            {adapterHealth && Object.entries(adapterHealth).map(([name, adapter]) => <p key={name}>{name}: {adapter.executable ? (adapter.discovery?.checked ? (adapter.discovery.ok ? 'Models available' : 'Discovery unavailable') : 'Installed') : 'Not installed'}</p>)}
+            <p className="muted text-xs">Executable and model discovery status. Provider account and quota health are not checked.</p>
+          </div>
+        </details>
       </header>
 
       {refreshError && (
@@ -316,12 +309,7 @@ export const App: React.FC = () => {
         </div>
       </main>
 
-      <footer className="app-footer">
-        <div className="footer-content">
-          <span>Loopback Queen service · AGY, Codex & OpenCode adapters</span>
-          <span className="muted">Linear worker chains</span>
-        </div>
-      </footer>
+      </div>
     </>
   );
 };

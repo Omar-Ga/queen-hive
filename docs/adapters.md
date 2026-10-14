@@ -54,9 +54,9 @@ recent session, forks a repair session, or retries a failed resume as fresh work
 
 Codex uses `exec --sandbox danger-full-access resume ... <id> -`; AGY replaces
 `--new-project` with `--conversation <id>`; OpenCode adds `--session <id>` to
-`run`. AGY exposes its native `--effort` choices `low|medium|high|xhigh|max`;
-an omitted effort leaves the native default unchanged. Other adapter flags
-remain adapter-local.
+`run`. AGY selects its thinking level through the model ID; Queen never passes
+a separate AGY effort override. Legacy AGY effort fields are ignored on load
+and execution. Other adapter flags remain adapter-local.
 
 Usage carries `accounting_scope: execution|session|unknown` independently of
 `scope: per-request|cumulative|unknown` (which describes sample aggregation).

@@ -1,6 +1,7 @@
 import { resolveWorkerCompletion } from './completion.js';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { devNull } from 'node:os';
 import { describeStop, killProcessTree, superviseWorker } from '../proc.js';
 import { aggregateUsageSamples } from '../usage.js';
 import { trackSession } from './session.js';
@@ -147,12 +148,25 @@ export function parseOpenCodeModelsOutput(output) {
 export async function listOpenCodeModels({ command, cwd, env, timeoutMs, maxBuffer } = {}) {
   const cmd = command || getOpenCodeCommand();
   const root = cwd || process.cwd();
-  const { stdout } = await execFileAsync(cmd, ['models', '--verbose'], {
+  const options = {
     cwd: root,
     env: { ...(env || process.env), PWD: root },
     timeout: timeoutMs ?? 15_000,
     maxBuffer: maxBuffer ?? 20 * 1024 * 1024,
-  });
+  };
+  let stdout;
+  try {
+    ({ stdout } = await execFileAsync(cmd, ['models', '--verbose'], options));
+  } catch (error) {
+    if (!/no such column:\s*project_id\b/i.test(`${error.stderr || ''}\n${error.stdout || ''}\n${error.message || ''}`)) throw error;
+    // OpenCode 1.18.x may migrate a Git project through a removed workspace column.
+    // Model discovery needs its configuration, not Git identity. Retain cwd and
+    // provider configuration while preventing that migration on this retry only.
+    ({ stdout } = await execFileAsync(cmd, ['models', '--verbose'], {
+      ...options,
+      env: { ...options.env, GIT_DIR: devNull },
+    }));
+  }
   const models = parseOpenCodeModelsOutput(stdout);
   if (models.length === 0) throw new Error('OpenCode reported no provider/model IDs.');
   return models;
