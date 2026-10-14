@@ -25,6 +25,7 @@ function parseAgent(text, file) {
   const agent = {
     id: fields.id, name: fields.name, summary: fields.summary, placement: fields.placement,
     evaluator: fields.evaluator === 'true', edits: fields.edits || '', model_hint: fields.model_hint || '',
+    order: Number(fields.order) || 999,
     instructions, handoff_prompt: handoff,
   };
   if (!ID.test(agent.id || '')) throw new Error(`${file}: invalid id.`);
@@ -90,9 +91,12 @@ export function agentWorker(agent, { id = agent.id, name = agent.name, type, pos
   };
 }
 
+// Catalog listings follow each file's `order` (the general-purpose ones first).
+export const byOrder = (a, b) => (a.order ?? 999) - (b.order ?? 999) || a.id.localeCompare(b.id);
+
 export function templateSummary(template) {
   return {
-    id: template.id, name: template.name, summary: template.summary, when_to_use: template.when_to_use,
+    id: template.id, order: template.order ?? 999, name: template.name, summary: template.summary, when_to_use: template.when_to_use,
     workers: template.workers.map((worker) => ({ id: worker.id, agent: worker.agent })),
     loop: template.loop ? { from: template.loop.from, to: template.loop.to, max_passes: template.loop.max_passes } : null,
     after_run: (template.after_run || []).map((worker) => ({ id: worker.id, agent: worker.agent })),

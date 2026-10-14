@@ -1,5 +1,6 @@
 {
   "id": "test-first",
+  "order": 4,
   "name": "Test first",
   "summary": "A Test writer turns the work order into tests before any implementation; the Coder makes them pass; the Reviewer verifies.",
   "when_to_use": "A feature with precise rules, where tests written by someone other than the implementer are worth the extra step.",

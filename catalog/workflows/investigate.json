@@ -1,5 +1,6 @@
 {
   "id": "investigate",
+  "order": 5,
   "name": "Investigate",
   "summary": "A Scout alone answers a question about the codebase with a referenced brief. Nothing is changed.",
   "when_to_use": "Understanding how something works before deciding what to do, without spending the Queen's own reading.",

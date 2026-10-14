@@ -7,7 +7,8 @@ after-run workers. Saved workflows are listed by `queenctl workflows`.
 
 Edit with the small commands. Each changes one thing, is checked by the
 service, and prints a compact summary (`chain`, `loop`, `after_run`,
-`missing_models`, `runnable`). `<workflow>` is a name or ID.
+`missing_models`, `runnable`, and `unknown_models` when a worker's model is not
+in its CLI's model list: usually a typo, which would only fail at run time). `<workflow>` is a name or ID.
 
 ```sh
 # create

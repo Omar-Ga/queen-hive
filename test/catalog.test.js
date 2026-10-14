@@ -72,8 +72,10 @@ test('every workflow template becomes a draft that runs only after models are ch
   const { q, root } = await fixture(t);
   const catalog = loadCatalog(path.join(repoRoot, 'catalog'));
   const listed = await q('templates');
-  assert.deepEqual(ids(listed.templates), [...catalog.templates.keys()]);
-  assert.deepEqual(ids((await q('agents')).agents), [...catalog.agents.keys()]);
+  // Listings follow each file's order: the general-purpose entries first.
+  assert.deepEqual(ids(listed.templates), ['code-review', 'scout-code-review', 'bug-fix', 'test-first', 'investigate', 'audit']);
+  assert.deepEqual(ids((await q('agents')).agents), ['coder', 'reviewer', 'scout', 'bug-reproducer', 'test-writer', 'auditor', 'reporter', 'memory-keeper']);
+  assert.deepEqual(new Set(ids(listed.templates)), new Set(catalog.templates.keys()));
 
   for (const template of catalog.templates.values()) {
     const created = await q('workflow', 'create', '--from', template.id, '--name', `T ${template.id}`);
@@ -161,7 +163,7 @@ test('show output round-trips through update, and validate, default, delete, job
   shown.workflow.nodes[0].name = 'Pathfinder';
   await writeFile(path.join(root, 'shown.json'), JSON.stringify(shown));
   assert.deepEqual(await q('workflow', 'validate', path.join(root, 'shown.json')),
-    { valid: true, error: null, chain: ['scout'], loop: null, after_run: [], missing_models: [], runnable: true });
+    { valid: true, error: null, chain: ['scout'], loop: null, after_run: [], missing_models: [], unknown_models: [], runnable: true });
   const updated = await q('workflow', 'update', 'Look', path.join(root, 'shown.json'));
   assert.equal(updated.workflow.nodes[0].name, 'Pathfinder');
   assert.equal(updated.workflow.version, 2);

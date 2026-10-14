@@ -26,7 +26,7 @@ import { createSseSink } from './sse-client.js';
 import { killProcessGroup, killProcessTree, processGroupAlive } from './proc.js';
 import { aggregateUsageSamples } from './usage.js';
 import { buildWorkerPrompt, prepareExecutionContext, publishExecutionOutputs } from './context.js';
-import { agentSummary, agentWorker, loadCatalog, templateSummary, templateWorkflow } from './catalog.js';
+import { agentSummary, agentWorker, byOrder, loadCatalog, templateSummary, templateWorkflow } from './catalog.js';
 import { personalityListing, setActivePersonality } from './personality.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1924,6 +1924,7 @@ async function getEffectiveWorkflow(workflowId = null) {
     nodes: effectiveNodes,
     after_run: effectiveAfterRun,
     missing_models: workersMissingModel({ nodes: effectiveNodes, after_run: effectiveAfterRun }).map((w) => w.id),
+    unknown_models: workersUnknownModel({ nodes: effectiveNodes, after_run: effectiveAfterRun }).map((w) => w.id),
   };
 }
 
@@ -1942,6 +1943,18 @@ async function catalogAdapter(requested) {
 // and inspected but not submitted.
 function workersMissingModel(workflow) {
   return [...(workflow?.nodes || []), ...(workflow?.after_run || [])].filter((w) => !String(w?.model || '').trim());
+}
+// Workers whose model is not in their CLI's last successful model listing:
+// usually a typo, which only shows as a provider error at run time. A warning,
+// never a block: AGY and OpenCode accept custom models and the cache can be
+// stale. Uses the cache only, so it never starts a CLI.
+function workersUnknownModel(workflow) {
+  return [...(workflow?.nodes || []), ...(workflow?.after_run || [])].filter((w) => {
+    const model = String(w?.model || '').trim();
+    const listed = modelsCache[w?.type];
+    if (!model || !Array.isArray(listed) || !listed.length || modelsCache.errors?.[w.type]) return false;
+    return !listed.some((item) => item.id === model);
+  });
 }
 function missingModelError(workflow) {
   const missing = workersMissingModel(workflow);
@@ -4568,10 +4581,11 @@ async function apiOwned(req, res) {
       : null;
     if (!validation.valid || !after.valid) return send(res, 200, { valid: false, error: validation.error || after.error });
     const missing = workersMissingModel({ nodes: validation.chain, after_run: after.workers }).map((w) => w.id);
+    const unknown = workersUnknownModel({ nodes: validation.chain, after_run: after.workers }).map((w) => w.id);
     return send(res, 200, {
       valid: true, error: null, chain: validation.chain.map((w) => w.id),
       loop: validation.loop ? { from: validation.loop.source, to: validation.loop.target, max_passes: validation.loop.max_passes } : null,
-      after_run: after.workers.map((w) => w.id), missing_models: missing, runnable: validation.chain.length > 0 && missing.length === 0,
+      after_run: after.workers.map((w) => w.id), missing_models: missing, unknown_models: unknown, runnable: validation.chain.length > 0 && missing.length === 0,
     });
   }
   if(req.method === 'POST' && pathname === '/v1/workflows/preview') {
@@ -4842,8 +4856,8 @@ async function apiOwned(req, res) {
   }
   if (req.method === 'GET' && pathname === '/v1/catalog') {
     return send(res, 200, {
-      agents: [...catalog.agents.values()].map(agentSummary),
-      templates: [...catalog.templates.values()].map(templateSummary),
+      agents: [...catalog.agents.values()].sort(byOrder).map(agentSummary),
+      templates: [...catalog.templates.values()].sort(byOrder).map(templateSummary),
       default_adapter: await catalogAdapter(null),
     });
   }

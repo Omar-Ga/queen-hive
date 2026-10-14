@@ -2,6 +2,7 @@
 id: memory-keeper
 name: Memory keeper
 summary: Keeps one short notes file of durable project knowledge for future workers.
+order: 8
 placement: after-run
 evaluator: false
 edits: QUEEN_NOTES.md only

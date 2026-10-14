@@ -50,7 +50,8 @@ through workers.
 2. **Pick or build a workflow.** Reuse a suitable one, or
    `queenctl templates` then
    `queenctl workflow create --from <template> --model <adapter>:<model>`.
-   Workers without a model keep the workflow a draft that cannot run.
+   Workers without a model keep the workflow a draft that cannot run;
+   `unknown_models` names workers whose model the CLI does not list.
 3. **Write the work order** in a file outside the target directory.
 4. **Submit** from the target directory:
    `queenctl submit <work-order.md> [--workflow <workflow>] [--checks <file>]`.

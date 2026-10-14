@@ -2,6 +2,7 @@
 id: test-writer
 name: Test writer
 summary: Writes tests from the work order, independently of the implementation.
+order: 5
 placement: chain
 evaluator: false
 edits: Test files only

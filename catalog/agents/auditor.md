@@ -2,6 +2,7 @@
 id: auditor
 name: Auditor
 summary: Examines existing code or an existing change and reports confirmed, ranked findings.
+order: 6
 placement: chain
 evaluator: false
 edits: Nothing

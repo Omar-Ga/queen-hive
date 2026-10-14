@@ -530,6 +530,19 @@ test('a real-shaped OpenCode error reports its message, not raw JSON', async (t)
   assert.equal(job.error, 'OpenCode reported an error: Unexpected server error. Check server logs for details. (UnknownError err_1)');
 });
 
+test('workflows flag a model missing from the CLI model listing without blocking it', async (t) => {
+  const fx = await fixture(t);
+  await saveWorkflow(fx.request, { name: 'Typo', nodes: [
+    { id: 'good', name: 'Good', type: 'agy', model: 'gemini-3.8-flash-low', instructions: 'Work.' },
+    { id: 'typo', name: 'Typo', type: 'agy', model: 'gemini-3.8-flash-lwo', instructions: 'Work.' },
+  ], edges: [{ id: 'good-typo', source: 'good', target: 'typo' }] });
+  assert.equal((await fx.request('/v1/models?type=agy')).response.status, 200);
+  const { body } = await fx.request('/v1/workflows');
+  const saved = body.workflows.find((workflow) => workflow.nodes.some((node) => node.id === 'typo'));
+  assert.deepEqual(saved.unknown_models, ['typo']);
+  assert.deepEqual(saved.missing_models, []);
+});
+
 test('a failed AGY turn reports its own error line, not only the exit code', async (t) => {
   const fx = await fixture(t, { agyErrorResult: true });
   await saveWorkflow(fx.request, { name: 'AGY error', nodes: [{ id: 'worker', name: 'Worker', type: 'agy', model: 'gemini-3.8-flash-low', instructions: 'Fail.' }], edges: [] });

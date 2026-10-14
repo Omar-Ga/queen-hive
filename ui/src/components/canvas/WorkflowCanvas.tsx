@@ -18,6 +18,7 @@ import {
 } from '@xyflow/react';
 import { FiAlertCircle, FiChevronDown, FiMoreHorizontal, FiSidebar, FiCheck, FiCopy, FiClock, FiCpu, FiEdit2, FiFileText, FiFolder, FiPlus, FiSave, FiStar, FiTrash2, FiX } from 'react-icons/fi';
 import { WorkerNode } from './WorkerNode';
+import { LibraryDialog, type CatalogWorker, type CatalogWorkflowDraft } from './LibraryDialog';
 import { ExpandableTextarea, InspectorFields, ModalBackdrop, ResizablePanel, Tabs, useLayout, useWorkspacePanels } from '../layout/Workspace';
 import type { AdapterMeta, AfterRunWorkerConfig, Job, WarehouseSkill, WorkflowEdge, WorkerNodeConfig, WorkerNodeData, WorkflowDef } from '../../state/store';
 import { draftSignature, isJobForWorkflow, isWorkflowDirty, toDraftEdge, forwardChainIds, validateLoopAndContext } from '../../state/workflowTabs';
@@ -56,7 +57,7 @@ interface WorkflowCanvasProps {
   defaultWorkflowId: string | null;
   activeJobData: Job | null;
   onSaveWorkflow: (workflow: WorkflowDef) => Promise<WorkflowDef>;
-  onCreateWorkflow: () => Promise<WorkflowDef>;
+  onCreateWorkflow: (draft?: CatalogWorkflowDraft | null) => Promise<WorkflowDef>;
   onRenameWorkflow: (id: string, name: string, expectedVersion: number) => Promise<WorkflowDef>;
   onDeleteWorkflow: (id: string) => Promise<void>;
   onSetDefaultWorkflow: (id: string) => Promise<void>;
@@ -66,7 +67,7 @@ interface WorkflowCanvasProps {
 
 type PendingTabAction =
   | { type: 'switch'; targetId: string }
-  | { type: 'create' }
+  | { type: 'create'; draft: CatalogWorkflowDraft | null }
   | { type: 'delete'; targetId: string }
   | null;
 
@@ -89,10 +90,9 @@ function validateChain(currentNodes: Node<WorkerNodeData>[], currentEdges: Edge[
 
   for (const node of currentNodes) {
     if (!node.data.name?.trim()) return 'Every worker must have a name.';
-    if (!node.data.model?.trim()) return `Worker '${node.data.name}' must have a model ID.`;
     const meta = adapters.find((a) => a.id === node.data.type);
     if (!meta) return `Worker '${node.data.name}' has invalid CLI type '${node.data.type}'. Must be ${adapters.map((a) => a.id).join(', ')}.`;
-    if (meta.modelFormat === 'provider/model' && !/^[^/]+\/.+$/.test(node.data.model.trim())) return `Worker '${node.data.name}' must use an OpenCode model ID in provider/model format.`;
+    if (node.data.model?.trim() && meta.modelFormat === 'provider/model' && !/^[^/]+\/.+$/.test(node.data.model.trim())) return `Worker '${node.data.name}' must use an OpenCode model ID in provider/model format.`;
     if (node.data.effort?.trim() && !meta.supportsEffort) return `Worker '${node.data.name}' uses the ${meta.label} adapter, which does not support a thinking level (effort). Remove effort or switch to the Codex adapter.`;
     if (node.data.variant?.trim() && !meta.supportsVariant) return `Worker '${node.data.name}' uses the ${meta.label} adapter, which does not support an OpenCode variant. Remove variant or switch to the OpenCode adapter.`;
     if (!node.data.instructions?.trim()) return `Worker '${node.data.name}' must have instructions.`;
@@ -190,6 +190,13 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   const [workflowName, setWorkflowName] = useState('Workflow');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [afterRun, setAfterRun] = useState<AfterRunWorkerConfig[]>([]);
+  // Current lists for callbacks that pick a free worker ID.
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  const afterRunRef = useRef(afterRun);
+  afterRunRef.current = afterRun;
+  const edgesRef = useRef(edges);
+  edgesRef.current = edges;
   const [selectedAfterRunId, setSelectedAfterRunId] = useState<string | null>(null);
   const [afterRunCustomVariant, setAfterRunCustomVariant] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -603,10 +610,9 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
       seenAfter.add(w.id);
       if (chainIds.has(w.id)) return `After-run worker ID '${w.id}' collides with a main-chain worker. IDs must be disjoint.`;
       if (!w.name?.trim()) return 'Every after-run worker must have a name.';
-      if (!w.model?.trim()) return `After-run worker '${w.name}' must have a model ID.`;
       const afterMeta = adapterCatalog.find((a) => a.id === w.type);
       if (!afterMeta) return `After-run worker '${w.name}' has invalid CLI type '${w.type}'. Must be ${adapterCatalog.map((a) => a.id).join(', ')}.`;
-      if (afterMeta.modelFormat === 'provider/model' && !/^[^/]+\/.+$/.test(w.model.trim())) return `After-run worker '${w.name}' must use an OpenCode model ID in provider/model format.`;
+      if (w.model?.trim() && afterMeta.modelFormat === 'provider/model' && !/^[^/]+\/.+$/.test(w.model.trim())) return `After-run worker '${w.name}' must use an OpenCode model ID in provider/model format.`;
       if (w.effort?.trim() && !afterMeta.supportsEffort) return `After-run worker '${w.name}' uses the ${afterMeta.label} adapter, which does not support a thinking level (effort). Remove effort or switch to the Codex adapter.`;
       if (w.variant?.trim() && !afterMeta.supportsVariant) return `After-run worker '${w.name}' uses the ${afterMeta.label} adapter, which does not support an OpenCode variant. Remove variant or switch to the OpenCode adapter.`;
       if (!w.instructions?.trim()) return `After-run worker '${w.name}' must have instructions.`;
@@ -648,9 +654,6 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     })) : []);
     const loadedNodes: Node<WorkerNodeData>[] = (saved.nodes || []).map((node, idx) => {
       const effectiveType = node.type || 'agy';
-      const meta = adapterCatalog.find((a) => a.id === effectiveType)
-        || FALLBACK_ADAPTERS.find((a) => a.id === effectiveType);
-      const fallbackModel = meta?.defaultModel ?? '';
       return {
         id: node.id,
         type: 'workerNode',
@@ -659,7 +662,8 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
           id: node.id,
           name: node.name || `Worker ${idx + 1}`,
           type: node.type || 'agy',
-          model: node.model || fallbackModel,
+          // An empty model is a draft: the user picks one before running.
+          model: node.model || '',
           effort: effectiveType !== 'agy' && typeof node.effort === 'string' ? node.effort : '',
           variant: typeof node.variant === 'string' ? node.variant : '',
           instructions: node.instructions || defaultNewInstructions,
@@ -749,8 +753,13 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     );
   }, [gatedJobData, setNodes]);
 
-  const addWorker = useCallback(() => {
-    const id = `worker-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const addWorker = useCallback((from?: CatalogWorker) => {
+    const taken = new Set([...nodesRef.current.map((node) => node.id), ...afterRunRef.current.map((worker) => worker.id)]);
+    let id = from ? from.id : `worker-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    for (let n = 2; taken.has(id); n += 1) id = `${from?.id}-${n}`;
+    // A new worker joins the end of a well-formed chain; otherwise the user connects it.
+    const chainEnd = forwardChainIds(nodesRef.current, edgesRef.current).at(-1);
+    if (chainEnd) setEdges((current) => addEdge({ source: chainEnd, target: id, sourceHandle: 'output', targetHandle: 'input' }, current));
     setNodes((curr) => {
       const lastNode = curr[curr.length - 1];
       const x = lastNode ? lastNode.position.x + 280 : 180;
@@ -761,14 +770,14 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
         position: { x, y },
         data: {
           id,
-          name: `Worker ${curr.length + 1}`,
-          type: 'agy',
-          model: 'gemini-3.8-flash-low',
-          effort: '',
-          variant: '',
-          instructions: defaultNewInstructions,
-          ending_prompt: defaultEndingPrompt,
-          handoff_prompt: '',
+          name: from?.name || `Worker ${curr.length + 1}`,
+          type: from?.type || 'agy',
+          model: from ? from.model : 'gemini-3.8-flash-low',
+          effort: from?.effort || '',
+          variant: from?.variant || '',
+          instructions: from?.instructions || defaultNewInstructions,
+          ending_prompt: from ? from.ending_prompt : defaultEndingPrompt,
+          handoff_prompt: from?.handoff_prompt || '',
           handoff_enabled: true,
           skills: [],
           status: 'idle',
@@ -859,7 +868,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
         id: n.id,
         name: n.data.name.trim(),
         type: n.data.type,
-        model: n.data.model.trim(),
+        model: (n.data.model || '').trim(),
         effort: (n.data.effort || '').trim().toLowerCase(),
         variant: (n.data.variant || '').trim(),
         instructions: n.data.instructions.trim(),
@@ -874,7 +883,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
         id: w.id,
         name: w.name.trim() || 'After-run worker',
         type: w.type,
-        model: w.model.trim(),
+        model: (w.model || '').trim(),
         effort: (w.effort || '').trim().toLowerCase(),
         variant: (w.variant || '').trim(),
         instructions: w.instructions.trim(),
@@ -934,11 +943,11 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     setPendingAction({ type: 'switch', targetId });
   }, [workflow, onSelectWorkflow]);
 
-  const doCreate = async () => {
+  const doCreate = async (draft: CatalogWorkflowDraft | null = null) => {
     setActionBusy(true);
     setWorkflowActionError(null);
     try {
-      await onCreateWorkflow();
+      await onCreateWorkflow(draft);
     } catch (error) {
       setWorkflowActionError(actionErrorMessage(error, 'Could not create workflow.'));
     } finally {
@@ -946,12 +955,24 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     }
   };
 
-  const requestCreate = () => {
+  const requestCreate = async (draft: CatalogWorkflowDraft | null) => {
     if (!workflow || !isDirty) {
-      void doCreate();
+      await doCreate(draft);
       return;
     }
-    setPendingAction({ type: 'create' });
+    setPendingAction({ type: 'create', draft });
+  };
+  const [library, setLibrary] = useState<'templates' | 'agents' | null>(null);
+  const addAfterRunWorker = (from?: CatalogWorker) => {
+    const taken = new Set([...nodes.map((node) => node.id), ...afterRun.map((worker) => worker.id)]);
+    let id = from ? from.id : `after-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    for (let n = 2; taken.has(id); n += 1) id = `${from?.id}-${n}`;
+    setAfterRun((current) => [...current, from
+      ? { id, name: from.name, type: from.type, model: from.model, effort: from.effort, variant: from.variant, instructions: from.instructions, ending_prompt: from.ending_prompt, handoff_prompt: from.handoff_prompt, handoff_enabled: false, skills: [], interval: from.interval ?? 5 }
+      : { id, name: `After-run ${current.length + 1}`, type: 'agy', model: 'gemini-3.8-flash-low', effort: '', variant: '', instructions: defaultNewInstructions, ending_prompt: defaultEndingPrompt, handoff_prompt: '', handoff_enabled: false, skills: [], interval: 3 }]);
+    selectAfterRunWorker(id);
+    setWorkerListTab('after');
+    setErrorMessage(null);
   };
 
   const doDelete = async (targetId: string) => {
@@ -1027,7 +1048,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     setPendingAction(null);
     if (!action) return;
     if (action.type === 'switch') onSelectWorkflow(action.targetId);
-    else if (action.type === 'create') await doCreate();
+    else if (action.type === 'create') await doCreate(action.draft);
     else await doDelete(action.targetId);
   };
 
@@ -1041,7 +1062,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     }
     if (!action) return;
     if (action.type === 'switch') onSelectWorkflow(action.targetId);
-    else if (action.type === 'create') await doCreate();
+    else if (action.type === 'create') await doCreate(action.draft);
     else setConfirmDeleteId(action.targetId);
   };
 
@@ -1122,7 +1143,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                 </button>)}
                 {!workflows.some((item) => item.name.toLocaleLowerCase().includes(workflowSearch.toLocaleLowerCase())) && <p className="muted">No matching workflows.</p>}
               </div>
-              <button type="button" className="btn-secondary full-width" disabled={actionBusy} onClick={() => { requestCreate(); if (workflowPickerRef.current) workflowPickerRef.current.open = false; }}><FiPlus /> New workflow</button>
+              <button type="button" className="btn-secondary full-width" disabled={actionBusy} onClick={() => { setLibrary('templates'); if (workflowPickerRef.current) workflowPickerRef.current.open = false; }}><FiPlus /> New workflow</button>
             </div>
           </details>
           <span className={`save-state ${isDirty ? 'unsaved' : ''}`} aria-live="polite">{isDirty ? 'Unsaved changes' : saveMessage || `${nodes.length} workers`}</span>
@@ -1144,21 +1165,17 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
         <Tabs value={workerListTab} onChange={setWorkerListTab} tabs={[{ id: 'chain', label: 'Chain' }, { id: 'after', label: 'After-run' }]} label="Worker lists" prefix="workers" />
         <div className="palette-content" id="workers-content" role="tabpanel" aria-labelledby={`workers-tab-${workerListTab}`}>
           <div hidden={workerListTab !== 'chain'}>
-            <button type="button" className="btn-secondary full-width" onClick={() => { addWorker(); updatePanel('inspector', { collapsed: false }); }}><FiPlus /> Add worker</button>
+            <button type="button" className="btn-secondary full-width" onClick={() => setLibrary('agents')}><FiPlus /> Add worker</button>
             <div className="palette-worker-list">
               {nodes.length === 0 && <p className="muted">Add your first worker to start a chain.</p>}
               {nodes.map((node) => <button type="button" key={node.id} className={`palette-worker-item ${node.id === selectedId ? 'active' : ''}`} onClick={() => selectChainNode(node.id)} onContextMenu={(event) => handleNodeContextMenu(event, node.id)}>
-                <span className="item-icon"><FiCpu /></span><span className="item-info"><strong>{node.data.name}</strong><span>{adapterLabel(adapterCatalog, node.data.type)} · {node.data.model}</span></span>
+                <span className="item-icon"><FiCpu /></span><span className="item-info"><strong>{node.data.name}</strong><span>{adapterLabel(adapterCatalog, node.data.type)} · {node.data.model || 'choose a model'}</span></span>
               </button>)}
             </div>
           </div>
           <div hidden={workerListTab !== 'after'}>
             <p className="muted">Independent workers scheduled after successful main runs.</p>
-            <button type="button" className="btn-secondary full-width" onClick={() => {
-              const id = `after-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-              setAfterRun((current) => [...current, { id, name: `After-run ${current.length + 1}`, type: 'agy', model: 'gemini-3.8-flash-low', effort: '', variant: '', instructions: defaultNewInstructions, ending_prompt: defaultEndingPrompt, handoff_prompt: '', handoff_enabled: false, skills: [], interval: 3 }]);
-              selectAfterRunWorker(id); setErrorMessage(null);
-            }}><FiPlus /> Add after-run worker</button>
+            <button type="button" className="btn-secondary full-width" onClick={() => addAfterRunWorker()}><FiPlus /> Add after-run worker</button>
             <div className="palette-worker-list">{afterRun.map((worker) => <button type="button" className={`palette-worker-item ${worker.id === selectedAfterRunId ? 'active' : ''}`} key={worker.id} onClick={() => selectAfterRunWorker(worker.id)}>
               <span className="item-icon"><FiClock /></span><span className="item-info"><strong>{worker.name}</strong><span>Every {worker.interval} successful runs</span></span>
             </button>)}</div>
@@ -1168,7 +1185,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
 
       <div className="canvas-wrapper">
         <div className="canvas-toolbar">
-          <button type="button" className="btn-secondary" onClick={() => { addWorker(); updatePanel('inspector', { collapsed: false }); }}><FiPlus /> Add worker</button>
+          <button type="button" className="btn-secondary" onClick={() => setLibrary('agents')}><FiPlus /> Add worker</button>
           <button type="button" className="btn-secondary" aria-expanded={!preferences.workers.collapsed} aria-controls="panel-workers" onClick={() => updatePanel('workers', { collapsed: !preferences.workers.collapsed })}><FiSidebar /> Workers</button>
           {(selectedNode || selectedAfterRun) && preferences.inspector.collapsed && <button type="button" className="btn-secondary" onClick={() => updatePanel('inspector', { collapsed: false })}><FiCpu /> Worker settings</button>}
           <span className="muted text-xs canvas-hint">Connect workers from left to right</span>
@@ -1190,10 +1207,16 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
           </div>
         )}
 
-        {!nodes.length && <div className="canvas-empty-state"><FiCpu /><h2>Start with a worker</h2><p className="muted">Add workers, connect your chain, and shape how the work gets done.</p></div>}
+        {!nodes.length && <div className="canvas-empty-state"><FiCpu /><h2>Start with a worker</h2><p className="muted">Add workers, connect your chain, and shape how the work gets done.</p>
+          <div className="canvas-empty-actions"><button type="button" className="btn-primary" onClick={() => setLibrary('agents')}><FiPlus /> Add a worker</button><button type="button" className="btn-secondary" onClick={() => setLibrary('templates')}>Start from a template</button></div></div>}
         <ReactFlow
           onInit={setFlow}
-          nodes={nodes}
+          nodes={nodes.map((node) => {
+            const listed = modelCatalog[node.data.type];
+            const model = (node.data.model || '').trim();
+            const modelNote = !model ? 'missing' : Array.isArray(listed) && listed.length && !listed.some((item) => item.id === model) ? 'unknown' : undefined;
+            return modelNote === node.data.modelNote ? node : { ...node, data: { ...node.data, modelNote } };
+          })}
           edges={edges.map((edge) => (edge as Edge & WorkflowEdge).kind === 'loop' ? { ...edge, type: 'repairLoop', data: { onConfigure: () => openLoopEditor(edge.id) } } : edge)}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
@@ -1322,7 +1345,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   id="after-run-model"
                   list="after-run-model-list"
                   value={selectedAfterRun.model}
-                  placeholder={(adapterCatalog.find((a) => a.id === selectedAfterRun.type) || FALLBACK_ADAPTERS.find((a) => a.id === selectedAfterRun.type))?.defaultModel || 'Enter a model ID manually'}
+                  placeholder={(() => { const fallback = (adapterCatalog.find((a) => a.id === selectedAfterRun.type) || FALLBACK_ADAPTERS.find((a) => a.id === selectedAfterRun.type))?.defaultModel; return fallback ? `Choose a model, e.g. ${fallback}` : 'Enter a model ID'; })()}
                   onChange={(e) => updateAfterRunWorker(selectedAfterRun.id, { model: e.target.value })}
                 />
                 <datalist id="after-run-model-list">
@@ -1683,7 +1706,8 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   const selectedMeta = adapterCatalog.find((a) => a.id === selectedNode.data.type) || FALLBACK_ADAPTERS.find((a) => a.id === selectedNode.data.type);
                   const options = modelCatalog[selectedNode.data.type] || [];
                   const inList = options.some((o) => o.id === selectedNode.data.model);
-                  const showCustom = customModelMode || options.length === 0 || !inList;
+                  // An empty model (a draft) shows the list with a prompt, not the custom field.
+                  const showCustom = customModelMode || options.length === 0 || (Boolean(selectedNode.data.model) && !inList);
                   const supportsEffort = Boolean(selectedMeta?.supportsEffort);
                   return (
                     <>
@@ -1705,6 +1729,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                             updateSelectedNode(keepEffort ? { model: e.target.value } : { model: e.target.value, effort: '' });
                           }}
                         >
+                          {!selectedNode.data.model && <option value="" disabled>Choose a model…</option>}
                           {options.map((o) => (
                             <option key={o.id} value={o.id}>
                               {o.label} ({o.id})
@@ -2093,6 +2118,22 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
             <span>Delete</span>
           </button>
         </div>
+      )}
+
+      {library && (
+        <LibraryDialog
+          mode={library}
+          adapters={adapterCatalog}
+          existingNames={workflows.map((item) => item.name)}
+          onClose={() => setLibrary(null)}
+          onCreateWorkflow={(draft) => requestCreate(draft)}
+          onAddWorker={(worker, placement) => {
+            if (worker && placement === 'after-run') { addAfterRunWorker(worker); return; }
+            addWorker(worker || undefined);
+            setWorkerListTab('chain');
+            updatePanel('inspector', { collapsed: false });
+          }}
+        />
       )}
 
       {renamingNode && (

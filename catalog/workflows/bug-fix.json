@@ -1,5 +1,6 @@
 {
   "id": "bug-fix",
+  "order": 3,
   "name": "Bug fix",
   "summary": "A Bug reproducer writes a failing test and finds the cause; the Coder fixes it; the Reviewer verifies the fix.",
   "when_to_use": "A bug report. The work order states what happens and what should happen instead.",

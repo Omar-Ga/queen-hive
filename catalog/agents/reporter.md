@@ -2,6 +2,7 @@
 id: reporter
 name: Reporter
 summary: Writes a short, checked final account of the job for whoever ordered it.
+order: 7
 placement: chain
 evaluator: false
 edits: Nothing

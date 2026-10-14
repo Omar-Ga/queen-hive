@@ -61,8 +61,9 @@ export const WorkerNode: React.FC<NodeProps> = ({ id, data, selected }) => {
         </div>
         <div className="node-meta-line">
           <span>Model</span>
-          <code title={node.model}>{node.model}</code>
+          {node.model ? <code title={node.model}>{node.model}</code> : <code className="node-model-missing">choose a model</code>}
         </div>
+        {node.modelNote === 'unknown' && <span className="node-warning" title="This CLI does not list this model. Check the spelling; custom models still run.">Model not in the CLI's list</span>}
         {(node.type === 'codex' || node.type === 'opencode') && (
           <div className="node-meta-line">
             <span>Thinking</span>

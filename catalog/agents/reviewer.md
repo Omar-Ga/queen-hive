@@ -2,6 +2,7 @@
 id: reviewer
 name: Reviewer
 summary: Checks a change against the work order with its own probes, then accepts it or sends it back.
+order: 2
 placement: chain
 evaluator: true
 edits: Nothing

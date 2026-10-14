@@ -2,6 +2,7 @@
 id: scout
 name: Scout
 summary: Reads the project and writes a brief, so the next worker or the Queen does not have to.
+order: 3
 placement: chain
 evaluator: false
 edits: Nothing

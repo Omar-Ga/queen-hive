@@ -1,5 +1,6 @@
 {
   "id": "code-review",
+  "order": 1,
   "name": "Code + review",
   "summary": "A Coder implements the work order; a Reviewer verifies it independently and sends back anything wrong until it is accepted.",
   "when_to_use": "The general default for a well-specified change in a codebase the work order already describes.",

@@ -174,11 +174,12 @@ export const App: React.FC = () => {
     return data.workflow as WorkflowDef;
   };
 
-  const handleCreateWorkflow = async (): Promise<WorkflowDef> => {
+  // A blank workflow, or a draft from a catalog template (workers without models).
+  const handleCreateWorkflow = async (draft?: { name: string; nodes: unknown[]; edges: unknown[]; after_run: unknown[] } | null): Promise<WorkflowDef> => {
     const response = await fetch('/v1/workflows', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
+      body: JSON.stringify(draft || {
         name: suggestWorkflowName(workflows.map((item) => item.name)),
         nodes: [],
         edges: [],

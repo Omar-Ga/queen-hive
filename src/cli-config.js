@@ -82,6 +82,7 @@ function brief(workflow, { detail = false, defaultId } = {}) {
     } : null,
     after_run: (workflow.after_run || []).map(worker),
     missing_models: missing,
+    ...(workflow.unknown_models?.length ? { unknown_models: workflow.unknown_models } : {}),
     runnable: (workflow.nodes || []).length > 0 && missing.length === 0,
   };
 }

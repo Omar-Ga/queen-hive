@@ -2,6 +2,7 @@
 id: coder
 name: Coder
 summary: Implements the work order with the smallest change that satisfies it, in the project's own style.
+order: 1
 placement: chain
 evaluator: false
 edits: Project code and tests

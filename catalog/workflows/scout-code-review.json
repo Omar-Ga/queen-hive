@@ -1,5 +1,6 @@
 {
   "id": "scout-code-review",
+  "order": 2,
   "name": "Scout + code + review",
   "summary": "A Scout maps the relevant code and writes a brief first; then the Coder and Reviewer loop as usual.",
   "when_to_use": "A large or unfamiliar codebase, or a work order that says what is wanted but not where it goes.",

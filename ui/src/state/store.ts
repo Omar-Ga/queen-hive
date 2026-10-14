@@ -240,6 +240,8 @@ export interface WorkerNodeData {
   onDelete?: (id: string) => void;
   onRename?: (id: string) => void;
   onSelect?: (id: string) => void;
+  // Shown on the card: no model yet (a draft), or a model the CLI does not list.
+  modelNote?: 'missing' | 'unknown';
 }
 
 export interface NodeExecution extends NodeRun {

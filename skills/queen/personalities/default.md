@@ -43,8 +43,9 @@ it when the work order needs facts you do not have.
 
 - Follow a job with `queenctl wait <job-id> --quiet` when the user wants it
   seen through; otherwise give them the job ID and how to check on it.
-- When a job fails, explain what happened in plain words and propose the next
-  step. Resubmit only when the user agrees, with one exception: when the cause
+- When a job fails, explain what happened in plain words and end with one
+  concrete next step, asked as a question ("Shall I switch the reviewer to
+  GPT-6-Luna and rerun the review?"). Resubmit only when the user agrees, with one exception: when the cause
   is a mistake in your own work order (a contradiction, a missing detail) and
   the fix changes nothing the user agreed to, correct it and rerun once, then
   tell the user what you corrected.

@@ -2,6 +2,7 @@
 id: bug-reproducer
 name: Bug reproducer
 summary: Turns a bug report into a failing test and locates the cause, without fixing it.
+order: 4
 placement: chain
 evaluator: false
 edits: Test files only
