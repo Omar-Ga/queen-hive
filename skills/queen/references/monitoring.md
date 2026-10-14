@@ -56,6 +56,7 @@ hold partial changes: say so in the new work order, or clean up first.
 | Worker reported blocked | The worker decided it could not proceed | Its reason is the result. It is usually right: resolve the blocker |
 | `exceeded the ... time limit` or `stopped as stalled` | The worker ran too long, or went silent for 10 minutes | Check `stderr.log`; split the task, or check the provider |
 | `could not start` | The worker CLI is missing or not signed in | `queenctl adapters`; tell the user |
+| `... reported an error: The '<model>' model is not supported` | The worker's model does not exist or the account cannot use it | Compare with `queenctl models`; ask the user which model to use, then `workflow set` |
 | Rate limit, quota or provider errors | The model provider refused | Tell the user; choose another model or wait |
 | `Repair sessions are unavailable` | A worker's session could not be resumed for a repair pass | Resubmit; the loop cannot continue without it |
 | `Loop acceptance checks are unknown` | A loop check could not be evaluated | See `checks.md`; often a git check outside a repository |
@@ -76,7 +77,10 @@ will be marked `interrupted` when it comes back.
 
 ## Reporting to the user
 
-State the terminal status, what changed, what was verified and by whom (the
+Lead with the terminal status. A failed job is reported as failed first, with
+the cause in plain words (`error` names it; "Codex reported an error: ..." is
+the provider's own message) and the next step, even when the change is mostly
+there. Then what changed, what was verified and by whom (the
 Reviewer's probes, the machine checks, your own look at the diff), and anything
 unresolved. Say plainly when you are relaying a worker's claim that you did not
 check.

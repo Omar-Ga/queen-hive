@@ -5,6 +5,14 @@ import { describeStop, killProcessTree, superviseWorker } from '../proc.js';
 import { aggregateUsageSamples } from '../usage.js';
 import { trackSession } from './session.js';
 
+// Codex wraps provider errors as JSON text inside the event message; keep the
+// innermost human message, capped.
+function readableError(text) {
+  let message = text;
+  try { const parsed = JSON.parse(text); message = parsed?.error?.message || parsed?.message || text; } catch { /* plain text */ }
+  return String(message).slice(0, 500);
+}
+
 const execFileAsync = promisify(execFile);
 
 export const CODEX_DEFAULT_MODEL = 'gpt-6-luna';
@@ -219,9 +227,11 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
       if (lineBuffer.trim()) consumeLine(lineBuffer);
       if (timedOut) return fail(withExit(describeStop('Codex', timedOut, timeoutLabel), { code: null, signal: null, timedOut: true, stderr_bytes: stderrBytes }));
       if (session.finish()) return fail(session.error);
-      if (code !== 0) return fail(withExit(`Codex exited with code ${code ?? signal ?? 'unknown'}`, { code, signal: signal || null, timedOut: false, stderr_bytes: stderrBytes }));
+      // A failed turn's own message (an unknown model, a rejected request)
+      // says more than the exit code that follows it.
+      if (code !== 0) return fail(withExit(streamError ? `Codex reported an error: ${readableError(streamError)}` : `Codex exited with code ${code ?? signal ?? 'unknown'}`, { code, signal: signal || null, timedOut: false, stderr_bytes: stderrBytes }));
       if (protocolError) return fail(new Error(protocolError));
-      if (streamError) return fail(new Error(`Codex reported an error: ${streamError}`));
+      if (streamError) return fail(new Error(`Codex reported an error: ${readableError(streamError)}`));
       let recorded;
       try { recorded = resolveWorkerCompletion(streamedResult, getRecordedResult); }
       catch (error) { return fail(error); }
