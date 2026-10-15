@@ -59,15 +59,7 @@ queenctl install-skill
 ```
 
 This links two skills, `queen` (the orchestrator) and `queen-setup` (this
-file), into every agent home that exists:
-
-| Agent | Skills folder |
-|---|---|
-| Claude Code | `~/.claude/skills` (reads only this one) |
-| Codex (ChatGPT's coding agent) | `~/.codex/skills` |
-| Antigravity | `~/.gemini/config/skills` (reads only this one) |
-| OpenCode and most others | `~/.agents/skills` |
-
+file), into the skills folder of every agent it finds.
 For an agent that keeps skills elsewhere, add `--dir <that skills folder>`.
 The Queen needs an agent that can run terminal commands: the ChatGPT or
 Claude chat apps cannot, so use Codex, Claude Code, Antigravity or OpenCode. Tell the user to restart their agent
