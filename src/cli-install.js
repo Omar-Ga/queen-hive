@@ -1,7 +1,8 @@
 // queenctl install-skill: links this checkout's skills (queen, queen-setup)
 // into agents' skills folders. Without --dir it uses the skills folder of every
-// agent home that exists: ~/.agents (read by most agents), ~/.codex, and
-// ~/.claude (Claude Code reads only its own). An existing entry pointing
+// agent home that exists: ~/.agents (read by OpenCode and most others),
+// ~/.codex, ~/.claude and ~/.gemini/config (Claude Code and Antigravity read
+// only their own folder, never ~/.agents). An existing entry pointing
 // elsewhere is left alone unless --force is given; a link to the queen skill
 // under its old name `queen-planner` is removed. Windows gets a junction,
 // which needs no administrator rights.
@@ -10,7 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const AGENT_HOMES = ['.claude', '.codex', '.agents'];
+// Agent home folder -> its user skills folder, relative to the home directory.
+export const AGENT_SKILL_DIRS = { '.claude': '.claude/skills', '.codex': '.codex/skills', '.agents': '.agents/skills', '.gemini': '.gemini/config/skills' };
 const SKILLS = ['queen', 'queen-setup'];
 const skillsRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'skills');
 
@@ -48,11 +50,10 @@ export async function installSkillCommand(args) {
     if (!targets[skill]) throw new Error(`The ${skill} skill was not found in ${skillsRoot}.`);
   }
   if (!dirs.length) {
-    for (const home of AGENT_HOMES) {
-      const agentHome = path.join(os.homedir(), home);
-      if ((await stat(agentHome).catch(() => null))?.isDirectory()) dirs.push(path.join(agentHome, 'skills'));
+    for (const [home, skills] of Object.entries(AGENT_SKILL_DIRS)) {
+      if ((await stat(path.join(os.homedir(), home)).catch(() => null))?.isDirectory()) dirs.push(path.join(os.homedir(), skills));
     }
-    if (!dirs.length) throw new Error(`No agent home found (~/${AGENT_HOMES.join(', ~/')}). Pass --dir <skills folder>.`);
+    if (!dirs.length) throw new Error(`No agent home found (~/${Object.keys(AGENT_SKILL_DIRS).join(', ~/')}). Pass --dir <skills folder>.`);
   }
   const results = [];
   for (const dir of dirs) for (const skill of SKILLS) results.push(await installInto(dir, skill, targets[skill], force));

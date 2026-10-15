@@ -13,7 +13,7 @@ By hand (Node 22.13+ and Git):
 ```sh
 git clone https://github.com/Omar-Ga/queen-hive.git && cd queen-hive
 npm install && npm run build && npm link
-queenctl install-skill      # Queen skills for Claude Code, Codex and ~/.agents
+queenctl install-skill      # Queen skills for Claude Code, Codex, Antigravity, OpenCode
 queenctl service start      # background service + canvas at http://127.0.0.1:4174
 queenctl doctor             # what is missing, with a fix for each
 ```
@@ -42,7 +42,7 @@ Run `queenctl submit` from the intended project directory. It resolves and sends
 
 ## Queen skill vs worker skills
 
-- The Queen skill at `skills/queen/` (skill name `queen`) is a portable profile for an external AI with terminal access: it talks with the user, builds and edits workflows, writes work orders, runs jobs and reports results. Install it with `queenctl install-skill`: it links the skill as `queen` into the skills folder of every agent home it finds (`~/.claude`, `~/.codex`, `~/.agents`), or into each `--dir <skills folder>` you give. Running it again is safe; an unrelated `queen` entry is left alone unless you pass `--force`.
+- The Queen skill at `skills/queen/` (skill name `queen`) is a portable profile for an external AI with terminal access: it talks with the user, builds and edits workflows, writes work orders, runs jobs and reports results. Install it with `queenctl install-skill`: it links the skill as `queen` into the skills folder of every agent home it finds (`~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills` which OpenCode and most other agents read, and Antigravity's `~/.gemini/config/skills`; Claude Code and Antigravity read only their own folder), or into each `--dir <skills folder>` you give. Running it again is safe; an unrelated `queen` entry is left alone unless you pass `--force`.
 - The Queen's behaviour comes from a personality. `default` talks things through and leaves decisions to you; `autopilot` plans, picks or builds a workflow, runs it, verifies and reruns on its own. `queenctl personality list | show [<id>] | use <id>` lists, prints and switches them; the choice is stored in `QUEEN_DATA_DIR/personality` and lasts across conversations. Your own personalities go in `QUEEN_DATA_DIR/personalities/<id>.md` and replace a shipped one with the same ID. Ask the Queen to create one and it reads `references/personalities.md` to do so. The UI's top bar shows the active personality with an autopilot switch and a picker (`GET /v1/personalities`, `PUT /v1/personality`); a change applies from the Queen's next conversation.
 - Worker skills are separate: user-supplied folders imported through the UI into the warehouse at `QUEEN_DATA_DIR/warehouse/skills/`, assigned per worker, snapshotted per job, and read on demand by workers. See the canvas skill import and assignment controls.
 

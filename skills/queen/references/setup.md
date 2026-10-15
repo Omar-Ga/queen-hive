@@ -9,7 +9,8 @@
   then `../..`). Use `node <repo>/src/cli.js` in place of `queenctl`, or ask
   the user whether to run `npm link` there once.
 - **The skill is missing from another agent.** `queenctl install-skill` links
-  it into every agent home it finds (`~/.claude`, `~/.codex`, `~/.agents`).
+  it into every agent home it finds (`~/.claude`, `~/.codex`, `~/.agents`,
+  `~/.gemini/config` for Antigravity).
 - **Connection refused.** The service is not running: `queenctl service start`
   runs it in the background (`status` and `stop` too). It serves the API and
   the user's canvas at `http://127.0.0.1:4174` (the port is `QUEEN_PORT`).

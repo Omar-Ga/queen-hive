@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { getAdapterCommand, listAdapterIds } from './adapters/registry.js';
+import { AGENT_SKILL_DIRS } from './cli-install.js';
 import { activePersonalityId } from './personality.js';
 import { commandInvocation, findExecutable, isWindows } from './platform.js';
 
@@ -33,12 +34,11 @@ const realpath = (file) => { try { return realpathSync(file); } catch { return n
 
 function skillLinks() {
   const found = {};
-  for (const home of ['.claude', '.codex', '.agents']) {
-    const dir = path.join(os.homedir(), home);
-    if (!existsSync(dir)) continue;
+  for (const [home, skills] of Object.entries(AGENT_SKILL_DIRS)) {
+    if (!existsSync(path.join(os.homedir(), home))) continue;
     for (const skill of ['queen', 'queen-setup']) {
-      const target = realpath(path.join(dir, 'skills', skill));
-      (found[skill] ||= []).push({ home: `~/${home}`, ok: Boolean(target) && target === realpath(path.join(repoRoot, 'skills', skill)) });
+      const target = realpath(path.join(os.homedir(), skills, skill));
+      (found[skill] ||= []).push({ home: `~/${skills}`, ok: Boolean(target) && target === realpath(path.join(repoRoot, 'skills', skill)) });
     }
   }
   return found;
@@ -92,7 +92,9 @@ export async function doctorCommand(args, { baseUrl, dataDir, request }) {
 
   const links = skillLinks();
   const queenHomes = (links.queen || []).filter((link) => link.ok).map((link) => link.home);
-  add('skills', queenHomes.length > 0, queenHomes.length ? `queen skill in ${queenHomes.join(', ')}` : 'queen skill not installed in any agent',
+  const missing = (links.queen || []).filter((link) => !link.ok).map((link) => link.home);
+  add('skills', queenHomes.length > 0 && !missing.length,
+    [queenHomes.length ? `queen skill in ${queenHomes.join(', ')}` : 'queen skill not installed in any agent', missing.length ? `missing from ${missing.join(', ')}` : ''].filter(Boolean).join('; '),
     'Run queenctl install-skill.', false);
   add('personality', true, await activePersonalityId(dataDir), null, false);
 
