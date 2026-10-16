@@ -7,7 +7,7 @@ import { constants as fsConstants, existsSync, readFileSync, readdirSync, unlink
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import {
   AGY_DEFAULT_MODEL,
   CODEX_DEFAULT_MODEL,
@@ -3542,6 +3542,20 @@ function hasSession(req) {
   return (req.headers.cookie || '').split(';').some((part) => part.trim() === `queen_session=${serviceToken}`);
 }
 
+// Workers get a token scoped to their own job, never the service token: they
+// may read and deliver their own report, but only the Queen (or the user)
+// changes workflows, skills, personalities, or starts and cancels jobs.
+const WORKER_TOKEN_PREFIX = 'queen-worker';
+function workerToken(jobId) {
+  return `${WORKER_TOKEN_PREFIX}.${jobId}.${createHmac('sha256', serviceToken).update(`worker:${jobId}`).digest('hex')}`;
+}
+function workerTokenJob(req) {
+  const auth = req.headers.authorization || '';
+  if (!auth.startsWith(`Bearer ${WORKER_TOKEN_PREFIX}.`)) return null;
+  const [, jobId] = auth.slice('Bearer '.length).split('.');
+  return jobId && auth === `Bearer ${workerToken(jobId)}` ? jobId : null;
+}
+
 function authorized(req, mutation = false) {
   if (req.headers.origin && !localOrigin(req)) return false;
   const bearer = req.headers.authorization === `Bearer ${serviceToken}`;
@@ -4074,7 +4088,7 @@ async function runJobOwned(jobId, claimedRoot) {
         ...context.env,
         QUEEN_JOB_ID: jobId,
         QUEEN_NODE_ID: worker.id,
-        QUEEN_TOKEN: serviceToken,
+        QUEEN_TOKEN: workerToken(jobId),
         QUEEN_URL: `http://${host}:${port}`,
       };
 
@@ -4421,7 +4435,7 @@ async function runJobOwned(jobId, claimedRoot) {
         ...prependPath(process.env, workerBinDir),
         QUEEN_JOB_ID: jobId,
         QUEEN_NODE_ID: worker.id,
-        QUEEN_TOKEN: serviceToken,
+        QUEEN_TOKEN: workerToken(jobId),
         QUEEN_URL: `http://${host}:${port}`,
       };
       const onActivity = (signal) => {
@@ -4602,7 +4616,15 @@ async function apiOwned(req, res) {
     if (req.headers.origin && !localOrigin(req)) return send(res, 403, { error: 'Browser session is limited to the local Queen UI.' });
     return send(res, 200, { status: 'ok' }, { 'set-cookie': `queen_session=${serviceToken}; HttpOnly; SameSite=Strict; Path=/v1; Max-Age=28800` });
   }
-  if (!authorized(req, req.method !== 'GET')) return send(res, 401, { error: 'Queen service authentication required.' });
+  const workerJob = workerTokenJob(req);
+  if (workerJob) {
+    const control = /^\/v1\/jobs\/([^/]+)\/nodes\/[^/]+\/(?:handoff|loop-complete|complete)$/.exec(pathname);
+    let ownControl = false;
+    try { ownControl = req.method === 'POST' && Boolean(control) && decodeURIComponent(control[1]) === workerJob; } catch {}
+    if (req.headers.origin || (req.method !== 'GET' && !ownControl)) {
+      return send(res, 403, { error: 'Workers cannot change Queen: workflows, workers, skills, personalities and jobs are managed by the Queen only. Report through handoff or complete for your own job.' });
+    }
+  } else if (!authorized(req, req.method !== 'GET')) return send(res, 401, { error: 'Queen service authentication required.' });
   if (req.method === 'POST' && pathname === '/v1/workflows/validate') {
     // Dry run of the save-time rules; nothing is written.
     const body = await readJson(req);

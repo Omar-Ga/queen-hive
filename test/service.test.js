@@ -90,6 +90,7 @@ const prompt = JSON.parse(input.trim()).message.content;
 const execution = { cli: 'agy', prompt, args: process.argv.slice(2), cwd: process.cwd() };
 appendFileSync(process.env.CAPTURE_DIR + '/executions.jsonl', JSON.stringify(execution) + '\\n');
 appendFileSync(process.env.CAPTURE_DIR + '/order.txt', 'agy\\n');
+appendFileSync(process.env.CAPTURE_DIR + '/worker-tokens.txt', process.env.QUEEN_TOKEN + '\\n');
   if (process.env.AGY_FAIL) process.exit(19);
   if (process.env.AGY_SECRET_STDERR) {
     process.stderr.write('upstream said Bearer sk-live-SECRET1234567890 for api_key=abcdef1234567890\\n');
@@ -1490,6 +1491,42 @@ test('ending_prompt is injected into prompt and worker using queenctl handoff de
   const coderExec = executions.find((e) => e.cli === 'codex');
   assert.ok(coderExec);
   assert.ok(coderExec.prompt.includes('## Predecessor handoff\n\nCLI-SCOUT-HANDOFF-123'));
+});
+
+test('workers get a job-scoped token that cannot change workflows, skills, personalities or jobs', async (t) => {
+  const fx = await fixture(t);
+  const jobId = await submitSoloAgyJob(fx.request, 'sub-worker-scope');
+  assert.equal((await waitJob(fx.request, jobId)).status, 'succeeded');
+  const workerToken = (await readFile(path.join(fx.root, 'capture', 'worker-tokens.txt'), 'utf8')).trim().split('\n')[0];
+  const serviceToken = (await readFile(path.join(fx.root, 'state', 'service.token'), 'utf8')).trim();
+  assert.ok(workerToken.startsWith('queen-worker.'));
+  assert.notEqual(workerToken, serviceToken);
+  assert.ok(!workerToken.includes(serviceToken));
+
+  const asWorker = (route, options = {}) => fx.request(route, { ...options, headers: { 'content-type': 'application/json', ...options.headers, authorization: `Bearer ${workerToken}` } });
+  assert.equal((await asWorker(`/v1/jobs/${jobId}`)).response.status, 200);
+  assert.equal((await asWorker('/v1/workflows')).response.status, 200);
+
+  const denied = [
+    ['/v1/workflows', 'POST', { workflow: { name: 'Worker made', nodes: [], edges: [] } }],
+    ['/v1/workflows/workflow-observability', 'DELETE'],
+    ['/v1/gui/workflow', 'PUT', { workflow: { id: 'w', name: 'w', nodes: [], edges: [] } }],
+    ['/v1/gui/jobs', 'POST', { work_order: 'Nested job.', submission_id: 'nested' }],
+    [`/v1/jobs/${jobId}/cancel`, 'POST', {}],
+    ['/v1/warehouse/skills/import', 'POST', { path: fx.root }],
+    ['/v1/personality', 'PUT', { id: 'autopilot' }],
+    ['/v1/service/shutdown', 'POST', {}],
+    [`/v1/jobs/another-job/nodes/w1/handoff`, 'POST', { handoff: 'x' }],
+  ];
+  for (const [route, method, body] of denied) {
+    const { response, body: reply } = await asWorker(route, { method, body: body && JSON.stringify(body) });
+    assert.equal(response.status, 403, `${method} ${route}`);
+    assert.match(reply.error, /managed by the Queen only/);
+  }
+  const forged = await fx.request(`/v1/jobs/${jobId}/cancel`, { method: 'POST', headers: { authorization: `Bearer queen-worker.${jobId}.forged` } });
+  assert.equal(forged.response.status, 401);
+  const { body: workflows } = await fx.request('/v1/workflows');
+  assert.ok(!workflows.workflows.some((w) => w.name === 'Worker made'));
 });
 
 test('queenctl handoff file option, status command, and live wait output', async (t) => {
