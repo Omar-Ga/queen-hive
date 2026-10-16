@@ -11,7 +11,6 @@ function readableError(text) {
   return String(message).slice(0, 500);
 }
 
-
 export const CODEX_DEFAULT_MODEL = 'gpt-6-luna';
 export const CODEX_DEFAULT_EFFORT = 'medium';
 export const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
@@ -34,6 +33,9 @@ export function codexMetadata() {
     id: 'codex',
     label: 'Codex',
     cli: 'codex',
+    origin: 'OpenAI CLI',
+    install: 'npm install -g @openai/codex',
+    signIn: 'run `codex login`',
     defaultModel: CODEX_DEFAULT_MODEL,
     modelFormat: 'any',
     supportsEffort: true,
@@ -105,14 +107,41 @@ export async function listCodexModels({ command, timeoutMs } = {}) {
   }
 }
 
+// Describes a finished tool item for the transcript. Real `exec --json` items:
+// command_execution {command, aggregated_output, exit_code, status},
+// file_change {changes: [{path, kind}], status}, mcp_tool_call {server, tool,
+// arguments, result, error, status}, web_search {query}.
+function codexToolDetails(item) {
+  const json = (value) => (typeof value === 'string' ? value : JSON.stringify(value));
+  const parts = [];
+  if (item.type === 'command_execution') {
+    if (item.command) parts.push(`Arguments:\n${item.command}`);
+    if (item.aggregated_output) parts.push(`Output:\n${item.aggregated_output}`);
+  } else if (item.type === 'file_change') {
+    const changes = Array.isArray(item.changes) ? item.changes : [];
+    parts.push(`Arguments:\n${changes.map((change) => `${change.kind || 'update'} ${change.path}`).join('\n')}`);
+  } else if (item.type === 'mcp_tool_call') {
+    if (item.arguments !== undefined) parts.push(`Arguments:\n${json(item.arguments)}`);
+    const output = item.error?.message || item.error || item.result;
+    if (output !== undefined && output !== null) parts.push(`Output:\n${json(output)}`);
+  } else if (item.type === 'web_search') {
+    parts.push(`Arguments:\n${item.query || ''}`);
+  }
+  if (item.status) parts.push(`Status: ${item.status}`);
+  if (Number.isInteger(item.exit_code)) parts.push(`Exit code: ${item.exit_code}`);
+  return parts.join('\n\n') || JSON.stringify(item);
+}
+
+const CODEX_TOOL_ITEMS = new Set(['command_execution', 'file_change', 'mcp_tool_call', 'web_search']);
+
 export function runCodex({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, stderrPath }) {
   return new Promise((resolve, reject) => {
     let child;
-    const reasoningEffort = String(effort || 'medium').trim().toLowerCase() || 'medium';
+    const reasoningEffort = String(effort || CODEX_DEFAULT_EFFORT).trim().toLowerCase() || CODEX_DEFAULT_EFFORT;
     try {
       const args = ['exec', '--sandbox', 'danger-full-access'];
       if (resumeSessionId) args.push('resume');
-      args.push('--skip-git-repo-check', '--json', '--model', model || 'gpt-6-luna', '--config', `model_reasoning_effort=${reasoningEffort}`, ...(!getRecordedResult ? ['--output-schema', schemaPath] : []));
+      args.push('--skip-git-repo-check', '--json', '--model', model || CODEX_DEFAULT_MODEL, '--config', `model_reasoning_effort=${reasoningEffort}`, ...(!getRecordedResult ? ['--output-schema', schemaPath] : []));
       if (resumeSessionId) args.push(resumeSessionId);
       args.push('-');
       child = spawnCli(command, args, { cwd, env: env || process.env, shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -121,10 +150,8 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
       reject(new Error(`Could not start Codex: ${error.message}`));
       return;
     }
-    let output = '';
     let lineBuffer = '';
-    let assistantText = '';
-    let streamedResult = null;
+    let finalText = null;
     let protocolError = null;
     let streamError = null;
     const session = trackSession({ resumeSessionId, onSession, stop: () => killProcessTree(child, 'SIGTERM') });
@@ -139,62 +166,37 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
       let event;
       try { event = JSON.parse(line); }
       catch { protocolError = 'Codex emitted malformed JSON event output.'; return; }
-      if (event.type === 'error' || event.type === 'turn.failed') streamError = typeof event.error === 'string' ? event.error : event.error?.message || event.message || 'Native turn failed.';
-      if (!['completed', 'blocked'].includes(event.status)) session.observe(event.thread_id, event.threadId, event.session_id, event.sessionID, event.thread?.id, event.session?.id);
-      if (event && ['completed', 'blocked'].includes(event.status) && typeof event.result === 'string') {
-        streamedResult = event;
-        if (!usageSamples.length && event.usage && typeof event.usage === 'object') usageSamples.push({ value: { ...event.usage, trusted: false }, source: 'assistant-reported', scope: 'unknown' });
-        onTranscript?.({ kind: 'message', role: 'assistant', content: JSON.stringify(event) });
-        return;
-      }
-      const item = event.item || event;
-      const eventType = String(event.type || event.event || item.type || 'event');
-      const itemType = String(item.type || '');
-      const text = typeof item.text === 'string' ? item.text : typeof event.text === 'string' ? event.text : '';
-      if (itemType === 'agent_message' && text && (eventType === 'item.completed' || eventType.endsWith('.completed'))) {
-        assistantText = text;
-        streamedResult = null;
-        onTranscript?.({ kind: 'message', role: 'assistant', content: text });
-        try { streamedResult = JSON.parse(text); } catch { /* schema validation below reports invalid final text */ }
-      } else if (itemType === 'reasoning' || eventType.includes('reasoning')) {
-        onTranscript?.({ kind: 'reasoning', role: 'assistant', content: text });
-      } else if (eventType === 'item.started') {
-        // A tool is recorded once, when it finishes with its output and exit code.
-      } else if (['command_execution', 'file_change', 'mcp_tool_call', 'web_search'].includes(itemType) || eventType.includes('tool') || eventType.includes('command')) {
-        const args = item.arguments || item.input || item.command;
-        const outputText = [item.aggregated_output, item.output, item.result, text].filter((value) => typeof value === 'string' && value).join('\n');
-        const details = [args ? `Arguments:\n${typeof args === 'string' ? args : JSON.stringify(args)}` : '', outputText ? `Output:\n${outputText}` : '', item.status ? `Status: ${item.status}` : '', item.exit_code !== undefined ? `Exit code: ${item.exit_code}` : ''].filter(Boolean).join('\n\n') || JSON.stringify(item);
-        onTranscript?.({ kind: 'tool', role: 'tool', tool: item.name || itemType || eventType, content: details, collapsed: true, duration_ms: item.duration_ms });
-      }
-      const eventId = event.turn_id || event.turnId || event.id || item.id;
-      const turnUsage = event.last_token_usage || event.info?.last_token_usage || event.token_count?.info?.last_token_usage;
-      const totalUsage = event.total_token_usage || event.info?.total_token_usage || event.token_count?.info?.total_token_usage;
-      if (turnUsage && typeof turnUsage === 'object') {
-        usageSamples.push({ value: turnUsage, scope: 'per-request', metadata: { accounting_scope: 'execution' }, source: 'codex-turn-usage', sampleId: eventId || `turn-${usageSamples.length}` });
-      } else if (totalUsage && typeof totalUsage === 'object') {
-        usageSamples.push({ value: totalUsage, scope: 'cumulative', source: 'codex-session-total', metadata: { accounting_scope: 'session' }, sampleId: eventId });
-      } else if (event.usage && typeof event.usage === 'object') {
-        const last = event.usage.last_token_usage;
-        const cumulative = event.usage.total_token_usage;
-        if (last && typeof last === 'object') {
-          usageSamples.push({ value: last, scope: 'per-request', metadata: { accounting_scope: 'execution' }, source: 'codex-turn-usage', sampleId: eventId || `turn-${usageSamples.length}` });
-        } else {
-          usageSamples.push({ value: cumulative || event.usage, scope: cumulative ? 'cumulative' : (event.usage.scope || (eventType === 'turn.completed' ? 'cumulative' : 'unknown')), source: 'codex-event-usage', metadata: { accounting_scope: cumulative ? 'session' : eventType === 'turn.completed' ? 'execution' : 'unknown' }, sampleId: eventId });
+      if (event.type === 'thread.started') {
+        session.observe(event.thread_id);
+      } else if (event.type === 'turn.completed') {
+        // Usage of this turn only, also on a resumed thread.
+        if (event.usage && typeof event.usage === 'object') usageSamples.push({ value: event.usage, scope: 'per-request', source: 'codex-turn-usage', sampleId: `turn-${usageSamples.length}` });
+      } else if (event.type === 'turn.failed' || event.type === 'error') {
+        streamError = event.error?.message || event.message || 'Native turn failed.';
+      } else if (event.type === 'item.completed' && event.item) {
+        const item = event.item;
+        if (item.type === 'agent_message' && typeof item.text === 'string') {
+          finalText = item.text;
+          onTranscript?.({ kind: 'message', role: 'assistant', content: item.text });
+          onActivity?.({ kind: 'step' });
+        } else if (item.type === 'reasoning' && typeof item.text === 'string' && item.text.trim()) {
+          onTranscript?.({ kind: 'reasoning', role: 'assistant', content: item.text });
+          onActivity?.({ kind: 'step' });
+        } else if (CODEX_TOOL_ITEMS.has(item.type)) {
+          onTranscript?.({ kind: 'tool', role: 'tool', tool: item.type === 'mcp_tool_call' && item.tool ? item.tool : item.type, content: codexToolDetails(item), collapsed: true });
+          onActivity?.({ kind: 'tool', tool: item.type });
+          onDiagnostic?.({ kind: 'tool', tool: item.type, bytes: Buffer.byteLength(line) });
+        } else if (item.type === 'error' && item.message) {
+          onTranscript?.({ kind: 'error', role: 'status', content: item.message });
         }
       }
     };
     const flushUsage = () => {
-      const executionSamples = usageSamples.filter((sample) => sample.metadata?.accounting_scope !== 'session');
-      const sessionSamples = usageSamples.filter((sample) => sample.metadata?.accounting_scope === 'session');
-      const sessionUsage = aggregateUsageSamples(sessionSamples, { model, provider: 'openai', sessionId: session.id });
-      const reportedUsage = (value) => session.error?.code === 'session_mismatch'
-        ? { ...value, accounting_scope: 'unknown', identity_consistent: false, trusted: false, complete: false } : value;
-      if (sessionUsage) onUsage?.(reportedUsage(sessionUsage));
-      const usage = aggregateUsageSamples(executionSamples, { adapter: 'codex', model, provider: 'openai', sessionId: session.id, accounting_scope: 'unknown', source: 'codex-json-events' });
-      if (usage) onUsage?.(reportedUsage(usage));
+      const usage = aggregateUsageSamples(usageSamples, { adapter: 'codex', model, provider: 'openai', sessionId: session.id, accounting_scope: 'execution', source: 'codex-turn-usage' });
+      if (usage) onUsage?.(session.error?.code === 'session_mismatch'
+        ? { ...usage, accounting_scope: 'unknown', identity_consistent: false, trusted: false, complete: false } : usage);
     };
     child.stdout.setEncoding('utf8').on('data', (chunk) => {
-      output = (output + chunk).slice(-20_000);
       lineBuffer += chunk;
       if (Buffer.byteLength(lineBuffer) > MAX_CODEX_EVENT_LINE && !lineBuffer.includes('\n')) {
         protocolError = 'Codex emitted an oversized JSON event.';
@@ -231,24 +233,18 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
       if (code !== 0) return fail(withExit(streamError ? `Codex reported an error: ${readableError(streamError)}` : `Codex exited with code ${code ?? signal ?? 'unknown'}`, { code, signal: signal || null, timedOut: false, stderr_bytes: stderrBytes }));
       if (protocolError) return fail(new Error(protocolError));
       if (streamError) return fail(new Error(`Codex reported an error: ${readableError(streamError)}`));
-      let recorded;
-      try { recorded = resolveWorkerCompletion(streamedResult, getRecordedResult); }
-      catch (error) { return fail(error); }
-      if (recorded && recorded !== streamedResult) { flushUsage(); return resolve(recorded); }
-      if (!output.trim()) return fail(new Error('Codex exited without a final result.'));
-      let result = streamedResult;
-      if (!result) {
-        try { result = JSON.parse(output); } catch {
-          if (!assistantText) return fail(new Error('Codex did not emit a final assistant result.'));
-          try { result = JSON.parse(assistantText); } catch { return fail(new Error('Codex final result was not valid JSON.')); }
-        }
-      }
-      if (!result || !['completed', 'blocked'].includes(result.status) || typeof result.result !== 'string' || !result.result.trim()) return fail(new Error('Codex final result did not match the worker result contract.'));
-      if (result.usage && typeof result.usage === 'object') {
-        if (!usageSamples.length) usageSamples.push({ value: { ...result.usage, trusted: false }, source: 'assistant-reported', scope: 'unknown', sampleId: result.usage.id });
-      }
       flushUsage();
-      if (!streamedResult && !assistantText) onTranscript?.({ kind: 'message', role: 'assistant', content: JSON.stringify(result), milestone: true });
+      // The last assistant message is the legacy structured result; with a
+      // CLI report it may be ordinary prose.
+      let candidate;
+      try { candidate = finalText === null ? undefined : JSON.parse(finalText); } catch { /* CLI submission owns the report. */ }
+      let result;
+      try { result = resolveWorkerCompletion(candidate, getRecordedResult); }
+      catch (error) { return reject(error); }
+      if (finalText === null && !result) return reject(new Error('Codex did not emit a final assistant result.'));
+      if (!result || !['completed', 'blocked'].includes(result.status) || typeof result.result !== 'string' || !result.result.trim()) {
+        return reject(new Error(candidate === undefined ? 'Codex final result was not valid JSON.' : 'Codex final result did not match the worker result contract.'));
+      }
       resolve(result);
     });
     child.stdin.on('error', () => {});
@@ -267,5 +263,6 @@ export const codexAdapter = {
   getCommand: getCodexCommand,
   listModels: listCodexModels,
   validate: validateCodexWorker,
+  normalizeEffort,
   run: runCodexWorker,
 };

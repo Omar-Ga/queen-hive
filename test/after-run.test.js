@@ -103,7 +103,10 @@ for await (const chunk of process.stdin) prompt += chunk;
 const execution = { cli: 'codex', prompt, args: process.argv.slice(2), cwd: process.cwd() };
 appendFileSync(process.env.CAPTURE_DIR + '/executions.jsonl', JSON.stringify(execution) + '\\n');
 const result = { status: 'completed', result: 'Codex task verified.', handoff: 'CODEX-HANDOFF-PAYLOAD' };
-console.log(JSON.stringify(result));
+// Real codex exec --json shapes: the result is the last agent_message.
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'codex-thread-' + (process.env.QUEEN_EXECUTION_ID || 'one') }));
+console.log(JSON.stringify({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: JSON.stringify(result) } }));
+console.log(JSON.stringify({ type: 'turn.completed' }));
 `;
   const opencode = `#!/usr/bin/env node
 import { appendFileSync } from 'node:fs';

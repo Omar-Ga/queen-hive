@@ -187,6 +187,14 @@ for await (const chunk of process.stdin) prompt += chunk;
 const execution = { cli: 'codex', prompt, args: process.argv.slice(2), cwd: process.cwd() };
 appendFileSync(process.env.CAPTURE_DIR + '/executions.jsonl', JSON.stringify(execution) + '\\n');
 appendFileSync(process.env.CAPTURE_DIR + '/order.txt', 'codex\\n');
+const args = process.argv.slice(2);
+// Real codex exec --json shapes (codex-cli 0.159.2): thread.started, then
+// item.completed per tool and message, then turn.completed with usage.
+const thread = args.includes('resume') ? args[args.length - 2] : 'codex-thread-' + (process.env.QUEEN_EXECUTION_ID || 'one');
+const emit = (event) => console.log(JSON.stringify(event));
+const item = (value) => emit({ type: 'item.completed', item: { id: 'item_' + Math.random().toString(36).slice(2), ...value } });
+emit({ type: 'thread.started', thread_id: thread });
+emit({ type: 'turn.started' });
 if (process.env.CODER_FAIL) process.exit(17);
 if (process.env.CODER_SECRET_STDERR) {
   process.stderr.write('background note password hunter2 with opaque-arbitrary-secret-xyz-987 and session=tok_abc123XYZ789 tail\\n');
@@ -198,7 +206,8 @@ const result = {
   result: blocked ? 'Codex blocker reported.' : 'Codex task verified.',
   handoff: badHandoff ? '' : 'CODEX-HANDOFF-PAYLOAD',
 };
-console.log(JSON.stringify(result));
+item({ type: 'agent_message', text: JSON.stringify(result) });
+emit({ type: 'turn.completed' });
 `;
 
   const opencode = `#!/usr/bin/env node
@@ -2661,7 +2670,9 @@ console.log(JSON.stringify({ event: 'result', result: { result: { status: 'SUCCE
 `;
   const codex = `#!/usr/bin/env node
 if (process.argv.includes('debug')) { console.log(JSON.stringify({ models: [] })); process.exit(0); }
-console.log(JSON.stringify({ status: 'completed', result: 'ok', handoff: 'h' }));
+console.log(JSON.stringify({ type: 'thread.started', thread_id: 'codex-thread' }));
+console.log(JSON.stringify({ type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text: JSON.stringify({ status: 'completed', result: 'ok', handoff: 'h' }) } }));
+console.log(JSON.stringify({ type: 'turn.completed' }));
 `;
   const opencode = `#!/usr/bin/env node
 if (process.argv[2] === 'models') { console.log('openai/gpt-6-luna'); process.exit(0); }

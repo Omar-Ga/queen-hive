@@ -18,7 +18,7 @@ import {
   listAdapterIds,
   listAdapterMetadata,
   listAdapterModels,
-  normalizeEffort,
+  normalizeWorkerEffort,
   runAdapterWorker,
   validateWorkerConfig,
 } from './adapters/registry.js';
@@ -280,7 +280,7 @@ function appendTranscriptEvent(jobId, nodeId, event) {
     EXISTS(SELECT 1 FROM node_transcripts WHERE job_id = ? AND node_id = ? AND json_extract(event_json, '$.kind') = 'truncated' AND (? IS NULL OR json_extract(event_json, '$.execution_id') = ?)) AS has_truncated
     FROM node_transcripts WHERE job_id = ? AND node_id = ? AND (? IS NULL OR json_extract(event_json, '$.execution_id') = ?)`).get(jobId,nodeId,executionId,executionId,jobId,nodeId,executionId,executionId);
   if (existing.has_truncated && !event?.milestone) return;
-  const rawContent = typeof event?.content === 'string' ? scrubOpaqueTokens(event.content) : '';
+  const rawContent = typeof event?.content === 'string' ? redactSecrets(event.content) : '';
   const clipped = rawContent.length > MAX_TRANSCRIPT_EVENT_CHARS;
   const safe = {
     execution_id: executionId,
@@ -288,7 +288,7 @@ function appendTranscriptEvent(jobId, nodeId, event) {
     role: ['user', 'assistant', 'tool', 'system', 'status'].includes(event?.role) ? event.role : 'assistant',
     content: clipped ? `${rawContent.slice(0, MAX_TRANSCRIPT_EVENT_CHARS - 32)}\n[Event truncated.]` : rawContent,
     content_truncated: clipped,
-    tool: typeof event?.tool === 'string' ? scrubOpaqueTokens(event.tool).slice(0, 100) : undefined,
+    tool: typeof event?.tool === 'string' ? redactSecrets(event.tool).slice(0, 100) : undefined,
     collapsed: Boolean(event?.collapsed),
     duration_ms: Number.isFinite(event?.duration_ms) ? Math.max(0, Math.floor(event.duration_ms)) : undefined,
   };
@@ -561,7 +561,7 @@ async function loadWorkerManifest(workflowId, workerId) {
       name: String(data.name || 'Worker'),
       type: isKnownAdapter(data.type) ? data.type : 'agy',
       model: String(data.model || ''),
-      effort: data.type === 'agy' || !isKnownAdapter(data.type) ? '' : normalizeEffort(data.effort) || '',
+      effort: normalizeWorkerEffort(data.type, data.effort),
       variant: typeof data.variant === 'string' ? data.variant : '',
       instructions: String(data.instructions || ''),
       ending_prompt: typeof data.ending_prompt === 'string' ? data.ending_prompt : '',
@@ -590,7 +590,7 @@ async function saveWorkerManifest(workflowId, worker) {
     name: String(worker.name || 'Worker').slice(0, 100),
     type: isKnownAdapter(worker.type) ? worker.type : 'agy',
     model: String(worker.model || ''),
-    effort: worker.type === 'agy' || !isKnownAdapter(worker.type) ? '' : normalizeEffort(worker.effort) || '',
+    effort: normalizeWorkerEffort(worker.type, worker.effort),
     variant: typeof worker.variant === 'string' ? worker.variant.slice(0, 200) : '',
     instructions: String(worker.instructions || '').slice(0, 20_000),
     ending_prompt: String(worker.ending_prompt || '').slice(0, 20_000),
@@ -881,7 +881,7 @@ function killJobTrees(jobId, signal = 'SIGTERM') {
 const MODELS_TTL_MS = 60_000;
 const MODELS_TIMEOUT_MS = 15_000;
 const MODELS_MAX_BUFFER = 20 * 1024 * 1024;
-const modelsCache = { at: 0, agy: null, codex: null, opencode: null, claude: null, errors: {} };
+const modelsCache = { at: 0, errors: {} };
 const execFileAsync = promisify(execFile);
 
 // --- Task 1: durable run observability ------------------------------------
@@ -939,15 +939,22 @@ function releaseJobState(jobId) {
   lastStatusSignature.delete(jobId);
 }
 
+// Known secret shapes. Enough on its own for signed-in views of worker work
+// (transcripts, results, handoffs), where paths and commands must stay legible.
 function redactSecrets(text) {
   let out = String(text || '');
   if (serviceToken) out = out.split(serviceToken).join('[redacted-service-token]');
   const patterns = [
     /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
     /\bsk-[A-Za-z0-9\-_]{8,}\b/g,
+    /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
+    /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
+    /\bxox[abposr]-[A-Za-z0-9-]{10,}\b/g,
+    /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
     /Bearer\s+[A-Za-z0-9\-._~+/=]{8,}/gi,
     /api[_-]?key["'\s:=]+[A-Za-z0-9\-._]{8,}/gi,
     /secret["'\s:=]+[A-Za-z0-9\-._~+/=]{8,}/gi,
+    /\b(?:password|passwd|access[_-]?token|auth[_-]?token|token)\b["'\s:=]+[A-Za-z0-9\-._~+/=]{8,}/gi,
   ];
   for (const pattern of patterns) out = out.replace(pattern, '[redacted]');
   return out;
@@ -1071,7 +1078,7 @@ function persistDiagnostic(jobId, nodeId, described = {}) {
 function classifyError(message) {
   const text = String(message || '');
   if (/exceeded the .* time limit|stopped as stalled/i.test(text)) return 'timeout';
-  if (/could not start (AGY|Codex|OpenCode|Claude Code)/i.test(text)) return 'startup_failure';
+  if (/\bcould not start\b/i.test(text)) return 'startup_failure';
   if (/reported that it could not complete the work/i.test(text)) return 'worker_blocked';
   if (/did not produce a valid handoff|handoff exceeds/i.test(text)) return 'handoff_missing';
   if (/skill .* cannot be read|invalid skill assignment|assigned skill .* was not found|Failed to snapshot assigned skill/i.test(text)) return 'skill_unreadable';
@@ -1608,11 +1615,7 @@ async function getModelCatalog(force = false) {
     modelsCache.errors = errors;
   }
   return {
-    ...result,
-    agy: result.agy || [],
-    codex: result.codex || [],
-    opencode: result.opencode || [],
-    claude: result.claude || [],
+    ...Object.fromEntries(ids.map((id) => [id, result[id] || []])),
     cached_at: modelsCache.at ? new Date(modelsCache.at).toISOString() : null,
     errors,
   };
@@ -1876,7 +1879,7 @@ async function getEffectiveWorkflow(workflowId = null) {
         name: node.name || 'Worker',
         type: fallbackType,
         model: node.model || getDefaultModel(fallbackType) || 'gemini-3.8-flash-low',
-        effort: normalizeEffort(node.effort) || '',
+        effort: normalizeWorkerEffort(fallbackType, node.effort),
         variant: typeof node.variant === 'string' ? node.variant : '',
         instructions: node.instructions || defaultInstructions,
         ending_prompt: node.ending_prompt || '',
@@ -1919,7 +1922,7 @@ async function getEffectiveWorkflow(workflowId = null) {
         name: rawEntry.name || 'After-run worker',
         type: fallbackType,
         model: rawEntry.model || getDefaultModel(fallbackType) || 'gemini-3.8-flash-low',
-        effort: normalizeEffort(rawEntry.effort) || '',
+        effort: normalizeWorkerEffort(fallbackType, rawEntry.effort),
         variant: typeof rawEntry.variant === 'string' ? rawEntry.variant : '',
         instructions: rawEntry.instructions || defaultInstructions,
         ending_prompt: rawEntry.ending_prompt || '',
@@ -2092,7 +2095,7 @@ async function saveWorkflowNodesToManifests(workflowId, nodes) {
       name: String(n.name || `Worker ${idx + 1}`).slice(0, 100),
       type: n.type,
       model: String(n.model || ''),
-      effort: normalizeEffort(n.effort) || '',
+      effort: normalizeWorkerEffort(n.type, n.effort),
       variant: typeof n.variant === 'string' ? n.variant : '',
       instructions: String(n.instructions).slice(0, 20_000),
       ending_prompt: typeof n.ending_prompt === 'string' ? n.ending_prompt.slice(0, 20_000) : '',
@@ -2131,7 +2134,7 @@ async function saveAfterRunToManifests(workflowId, afterRun) {
       name: String(n.name || `After-run ${idx + 1}`).slice(0, 100),
       type: n.type,
       model: String(n.model || ''),
-      effort: normalizeEffort(n.effort) || '',
+      effort: normalizeWorkerEffort(n.type, n.effort),
       variant: typeof n.variant === 'string' ? n.variant : '',
       instructions: String(n.instructions).slice(0, 20_000),
       ending_prompt: typeof n.ending_prompt === 'string' ? n.ending_prompt.slice(0, 20_000) : '',
@@ -3968,7 +3971,7 @@ async function runJobOwned(jobId, claimedRoot) {
       name: w.name,
       type: w.type,
       model: w.model,
-      effort: meta?.supportsEffort ? (normalizeEffort(w.effort) || meta.defaultEffort || null) : null,
+      effort: meta?.supportsEffort ? (normalizeWorkerEffort(w.type, w.effort) || meta.defaultEffort || null) : null,
       variant: meta?.supportsVariant ? (w.variant || '') : null,
       skills: Array.isArray(w.skills) ? w.skills.map((s) => (typeof s === 'string' ? s : s.id)) : [],
       status: 'pending',
@@ -4676,9 +4679,9 @@ async function apiOwned(req, res) {
         created_at: job.created_at,
         job_status: job.status,
         available: transcriptCount > 0,
-        result: run?.result == null ? null : scrubOpaqueTokens(typeof run.result === 'string' ? run.result : JSON.stringify(run.result)).slice(0, MAX_TRANSCRIPT_EVENT_CHARS),
-        handoff: run?.handoff == null ? null : scrubOpaqueTokens(typeof run.handoff === 'string' ? run.handoff : JSON.stringify(run.handoff)).slice(0, MAX_TRANSCRIPT_EVENT_CHARS),
-        error: run?.error == null ? null : scrubOpaqueTokens(String(run.error)).slice(0, 2_000),
+        result: run?.result == null ? null : redactSecrets(typeof run.result === 'string' ? run.result : JSON.stringify(run.result)).slice(0, MAX_TRANSCRIPT_EVENT_CHARS),
+        handoff: run?.handoff == null ? null : redactSecrets(typeof run.handoff === 'string' ? run.handoff : JSON.stringify(run.handoff)).slice(0, MAX_TRANSCRIPT_EVENT_CHARS),
+        error: run?.error == null ? null : redactSecrets(String(run.error)).slice(0, 2_000),
       });
     }
     }
@@ -4717,8 +4720,8 @@ async function apiOwned(req, res) {
       events: records.map((record) => ({ seq: record.seq, at: record.at, ...JSON.parse(record.event_json) })),
       next_after_seq: records.at(-1)?.seq || afterSeq,
       truncated: db.prepare("SELECT EXISTS(SELECT 1 FROM node_transcripts WHERE job_id = ? AND node_id = ? AND (json_extract(event_json, '$.kind') = 'truncated' OR json_extract(event_json, '$.content_truncated') = 1)) AS value").get(jobId, nodeId).value === 1,
-      result: run?.result == null ? null : scrubOpaqueTokens(typeof run.result === 'string' ? run.result : JSON.stringify(run.result)).slice(0, MAX_TRANSCRIPT_EVENT_CHARS),
-      handoff: run?.handoff == null ? null : scrubOpaqueTokens(typeof run.handoff === 'string' ? run.handoff : JSON.stringify(run.handoff)).slice(0, MAX_TRANSCRIPT_EVENT_CHARS),
+      result: run?.result == null ? null : redactSecrets(typeof run.result === 'string' ? run.result : JSON.stringify(run.result)).slice(0, MAX_TRANSCRIPT_EVENT_CHARS),
+      handoff: run?.handoff == null ? null : redactSecrets(typeof run.handoff === 'string' ? run.handoff : JSON.stringify(run.handoff)).slice(0, MAX_TRANSCRIPT_EVENT_CHARS),
     });
   }
   if (req.method === 'GET' && pathname === '/v1/gui/context') {
@@ -4825,7 +4828,7 @@ async function apiOwned(req, res) {
         name: String(n.name || `Worker ${idx + 1}`).slice(0, 100),
         type: isKnownAdapter(n.type) ? n.type : 'agy',
         model: String(n.model || ''),
-        effort: normalizeEffort(n.effort) || '',
+        effort: normalizeWorkerEffort(n.type, n.effort),
         variant: typeof n.variant === 'string' ? n.variant : '',
         instructions: String(n.instructions || '').slice(0, 20_000),
         ending_prompt: typeof n.ending_prompt === 'string' ? n.ending_prompt.slice(0, 20_000) : '',
@@ -4842,7 +4845,7 @@ async function apiOwned(req, res) {
         name: String(n.name || `After-run ${idx + 1}`).slice(0, 100),
         type: isKnownAdapter(n.type) ? n.type : 'agy',
         model: String(n.model || ''),
-        effort: normalizeEffort(n.effort) || '',
+        effort: normalizeWorkerEffort(n.type, n.effort),
         variant: typeof n.variant === 'string' ? n.variant : '',
         instructions: String(n.instructions || '').slice(0, 20_000),
         ending_prompt: typeof n.ending_prompt === 'string' ? n.ending_prompt.slice(0, 20_000) : '',
@@ -5181,7 +5184,7 @@ async function apiOwned(req, res) {
         name: w.name,
         type: w.type,
         model: w.model,
-        effort: normalizeEffort(w.effort) || '',
+        effort: normalizeWorkerEffort(w.type, w.effort),
         variant: typeof w.variant === 'string' ? w.variant : '',
         instructions: w.instructions,
         ending_prompt: w.ending_prompt || '',
@@ -5231,7 +5234,7 @@ async function apiOwned(req, res) {
         name: w.name,
         type: w.type,
         model: w.model,
-        effort: normalizeEffort(w.effort) || '',
+        effort: normalizeWorkerEffort(w.type, w.effort),
         variant: typeof w.variant === 'string' ? w.variant : '',
         instructions: w.instructions,
         ending_prompt: w.ending_prompt || '',
@@ -5254,7 +5257,7 @@ async function apiOwned(req, res) {
         name: w.name,
         type: w.type,
         model: w.model,
-        effort: normalizeEffort(w.effort) || '',
+        effort: normalizeWorkerEffort(w.type, w.effort),
         variant: typeof w.variant === 'string' ? w.variant : '',
         instructions: w.instructions,
         ending_prompt: w.ending_prompt || '',
@@ -5302,7 +5305,7 @@ async function apiOwned(req, res) {
         name: w.name,
         type: w.type,
         model: w.model,
-        effort: normalizeEffort(w.effort) || '',
+        effort: normalizeWorkerEffort(w.type, w.effort),
         variant: typeof w.variant === 'string' ? w.variant : '',
         instructions: w.instructions,
         ending_prompt: w.ending_prompt || '',
@@ -5321,7 +5324,7 @@ async function apiOwned(req, res) {
         name: w.name,
         type: w.type,
         model: w.model,
-        effort: meta?.supportsEffort ? (normalizeEffort(w.effort) || meta.defaultEffort || null) : null,
+        effort: meta?.supportsEffort ? (normalizeWorkerEffort(w.type, w.effort) || meta.defaultEffort || null) : null,
         variant: meta?.supportsVariant ? (w.variant || '') : null,
         skills: w.skills.map((s) => s.id),
         status: 'pending',
