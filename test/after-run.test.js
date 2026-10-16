@@ -32,6 +32,7 @@ async function startService(t, root, extraEnv = {}) {
       QUEEN_AGY_PATH: path.join(root, 'fake-agy.mjs'),
       QUEEN_CODEX_PATH: path.join(root, 'fake-codex.mjs'),
       QUEEN_OPENCODE_PATH: path.join(root, 'fake-opencode.mjs'),
+      QUEEN_CLAUDE_PATH: path.join(root, 'no-claude'),
       QUEEN_PRINT_TIMEOUT: '10s',
       CAPTURE_DIR: path.join(root, 'capture'),
       QUEENCTL_PATH: path.join(repoRoot, 'src/cli.js'),

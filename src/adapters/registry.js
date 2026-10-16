@@ -9,14 +9,16 @@
 import { agyAdapter, AGY_DEFAULT_MODEL } from './agy.js';
 import { codexAdapter, CODEX_DEFAULT_EFFORT, CODEX_DEFAULT_MODEL, CODEX_EFFORTS, normalizeEffort, resolveCodexEffort } from './codex.js';
 import { opencodeAdapter, OPENCODE_DEFAULT_MODEL } from './opencode.js';
+import { claudeAdapter, CLAUDE_DEFAULT_MODEL } from './claude.js';
 
-export { AGY_DEFAULT_MODEL, CODEX_DEFAULT_MODEL, CODEX_DEFAULT_EFFORT, CODEX_EFFORTS, OPENCODE_DEFAULT_MODEL };
+export { AGY_DEFAULT_MODEL, CODEX_DEFAULT_MODEL, CODEX_DEFAULT_EFFORT, CODEX_EFFORTS, OPENCODE_DEFAULT_MODEL, CLAUDE_DEFAULT_MODEL };
 export { normalizeEffort, resolveCodexEffort };
 
 const ADAPTERS = {
   agy: agyAdapter,
   codex: codexAdapter,
   opencode: opencodeAdapter,
+  claude: claudeAdapter,
 };
 
 export function listAdapterIds() {

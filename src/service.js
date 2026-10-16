@@ -881,7 +881,7 @@ function killJobTrees(jobId, signal = 'SIGTERM') {
 const MODELS_TTL_MS = 60_000;
 const MODELS_TIMEOUT_MS = 15_000;
 const MODELS_MAX_BUFFER = 20 * 1024 * 1024;
-const modelsCache = { at: 0, agy: null, codex: null, opencode: null, errors: {} };
+const modelsCache = { at: 0, agy: null, codex: null, opencode: null, claude: null, errors: {} };
 const execFileAsync = promisify(execFile);
 
 // --- Task 1: durable run observability ------------------------------------
@@ -1071,7 +1071,7 @@ function persistDiagnostic(jobId, nodeId, described = {}) {
 function classifyError(message) {
   const text = String(message || '');
   if (/exceeded the .* time limit|stopped as stalled/i.test(text)) return 'timeout';
-  if (/could not start (AGY|Codex|OpenCode)/i.test(text)) return 'startup_failure';
+  if (/could not start (AGY|Codex|OpenCode|Claude Code)/i.test(text)) return 'startup_failure';
   if (/reported that it could not complete the work/i.test(text)) return 'worker_blocked';
   if (/did not produce a valid handoff|handoff exceeds/i.test(text)) return 'handoff_missing';
   if (/skill .* cannot be read|invalid skill assignment|assigned skill .* was not found|Failed to snapshot assigned skill/i.test(text)) return 'skill_unreadable';
@@ -1612,6 +1612,7 @@ async function getModelCatalog(force = false) {
     agy: result.agy || [],
     codex: result.codex || [],
     opencode: result.opencode || [],
+    claude: result.claude || [],
     cached_at: modelsCache.at ? new Date(modelsCache.at).toISOString() : null,
     errors,
   };
@@ -1979,7 +1980,7 @@ function workersMissingModel(workflow) {
 }
 // Workers whose model is not in their CLI's last successful model listing:
 // usually a typo, which only shows as a provider error at run time. A warning,
-// never a block: AGY and OpenCode accept custom models and the cache can be
+// never a block: the CLIs accept custom models and the cache can be
 // stale. Uses the cache only, so it never starts a CLI.
 function workersUnknownModel(workflow) {
   return [...(workflow?.nodes || []), ...(workflow?.after_run || [])].filter((w) => {

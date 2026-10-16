@@ -32,6 +32,7 @@ async function startService(t, root, extraEnv = {}, cwd = repoRoot) {
       QUEEN_AGY_PATH: path.join(root, 'fake-agy.mjs'),
       QUEEN_CODEX_PATH: path.join(root, 'fake-codex.mjs'),
       QUEEN_OPENCODE_PATH: path.join(root, 'fake-opencode.mjs'),
+      QUEEN_CLAUDE_PATH: path.join(root, 'fake-claude.mjs'),
       QUEEN_PRINT_TIMEOUT: '10s',
       CAPTURE_DIR: path.join(root, 'capture'),
       ...extraEnv,
@@ -208,15 +209,59 @@ if (process.env.OPENCODE_MANY) {
 console.log(JSON.stringify({ type: 'text', part: { type: 'text', text: process.env.OPENCODE_BAD_JSON ? 'not json' : JSON.stringify(result), time: { end: Date.now() } } }));
 `;
 
+// Real Claude Code stream-json shapes (claude 2.1.301): every event carries
+// session_id; tools are assistant tool_use blocks answered by user tool_result
+// blocks; the result event holds the final text, usage and cost.
+const claude = `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+if (args[0] === 'auth' && args[1] === 'status') { console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })); process.exit(0); }
+let prompt = '';
+for await (const chunk of process.stdin) prompt += chunk;
+const execution = { cli: 'claude', prompt, args, cwd: process.cwd(), claudecode: process.env.CLAUDECODE ?? null };
+appendFileSync(process.env.CAPTURE_DIR + '/executions.jsonl', JSON.stringify(execution) + '\\n');
+appendFileSync(process.env.CAPTURE_DIR + '/order.txt', 'claude\\n');
+const session_id = 'claude-session-' + (process.env.QUEEN_EXECUTION_ID || 'one');
+const emit = (event) => console.log(JSON.stringify({ ...event, session_id }));
+emit({ type: 'system', subtype: 'init', model: 'claude-sonnet-5-5', permissionMode: 'bypassPermissions' });
+if (process.env.CLAUDE_FAIL) process.exit(21);
+if (process.env.CLAUDE_ERROR_RESULT) {
+  const text = 'There\\'s an issue with the selected model (' + args[args.indexOf('--model') + 1] + '). It may not exist or you may not have access to it. Run --model to pick a different model.';
+  emit({ type: 'assistant', message: { model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text }] }, error: 'model_not_found', is_api_error_message: true });
+  emit({ type: 'result', subtype: 'success', is_error: true, result: text, usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }, total_cost_usd: 0, permission_denials: [] });
+  process.exit(1);
+}
+if (process.env.CLAUDE_HANG) { await new Promise((resolve) => setTimeout(resolve, 60_000)); process.exit(0); }
+if (process.env.CLAUDE_MALFORMED) { console.log('not stream-json {{{'); process.exit(0); }
+if (process.env.CLAUDE_STREAM) {
+  emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'Explicit thinking block.', signature: 'sig' }] } });
+  emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'pwd', description: 'Show folder' } }] } });
+  emit({ type: 'user', message: { role: 'user', content: [{ tool_use_id: 'toolu_1', type: 'tool_result', content: '/project', is_error: false }] } });
+}
+const result = {
+  status: process.env.CLAUDE_BLOCKED ? 'blocked' : 'completed',
+  result: process.env.CLAUDE_BLOCKED ? 'Claude blocker reported.' : 'Claude task verified.',
+  handoff: 'CLAUDE-HANDOFF-PAYLOAD',
+};
+const text = JSON.stringify(result);
+emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+emit({ type: 'result', subtype: 'success', is_error: false, result: text,
+  ...(args.includes('--json-schema') ? { structured_output: result } : {}),
+  ...(process.env.CLAUDE_USAGE ? { usage: { input_tokens: 3, cache_creation_input_tokens: 20, cache_read_input_tokens: 100, output_tokens: 40, output_tokens_details: { thinking_tokens: 12 } }, total_cost_usd: 0.0125 } : {}),
+  permission_denials: [] });
+emit({ type: 'system', subtype: 'task_summary', detail: null });
+`;
+
   await Promise.all([
     writeFile(path.join(root, 'fake-agy.mjs'), agy, { mode: 0o755 }),
     writeFile(path.join(root, 'fake-codex.mjs'), codex, { mode: 0o755 }),
     writeFile(path.join(root, 'fake-opencode.mjs'), opencode, { mode: 0o755 }),
+    writeFile(path.join(root, 'fake-claude.mjs'), claude, { mode: 0o755 }),
   ]);
 
   const workerEnv = { QUEENCTL_PATH: path.join(repoRoot, 'src/cli.js') };
   for (const [key, value] of Object.entries(options)) {
-    if (key === 'maxActiveJobs' || key === 'shutdownGraceMs' || key === 'cancelKillGraceMs' || key === 'sseHeartbeatMs' || key === 'agyPath' || key === 'codexPath' || key === 'opencodePath' || key === 'printTimeout') continue;
+    if (key === 'maxActiveJobs' || key === 'shutdownGraceMs' || key === 'cancelKillGraceMs' || key === 'sseHeartbeatMs' || key === 'agyPath' || key === 'codexPath' || key === 'opencodePath' || key === 'claudePath' || key === 'insideClaude' || key === 'printTimeout') continue;
     if (typeof value === 'boolean' && value) {
       const map = {
         agyBlocked: 'AGY_BLOCKED', agyFails: 'AGY_FAIL', agyErrorResult: 'AGY_ERROR_RESULT', agyMalformed: 'AGY_MALFORMED', agyHang: 'AGY_HANG', agyUsage: 'AGY_USAGE', agyUsageBeforeHang: 'AGY_USAGE_BEFORE_HANG',
@@ -224,6 +269,8 @@ console.log(JSON.stringify({ type: 'text', part: { type: 'text', text: process.e
         opencodeBlocked: 'OPENCODE_BLOCKED', opencodeFails: 'OPENCODE_FAIL', opencodeBadJson: 'OPENCODE_BAD_JSON',
         opencodeErrorEvent: 'OPENCODE_ERROR_EVENT', opencodeNestedError: 'OPENCODE_NESTED_ERROR', opencodeHang: 'OPENCODE_HANG', opencodeUsage: 'OPENCODE_USAGE', opencodeExportUsage: 'OPENCODE_EXPORT_USAGE',
         coderStream: 'CODER_STREAM', coderLargeStream: 'CODER_LARGE_STREAM', opencodeStream: 'OPENCODE_STREAM', opencodeMany: 'OPENCODE_MANY',
+        claudeBlocked: 'CLAUDE_BLOCKED', claudeFails: 'CLAUDE_FAIL', claudeErrorResult: 'CLAUDE_ERROR_RESULT', claudeMalformed: 'CLAUDE_MALFORMED',
+        claudeHang: 'CLAUDE_HANG', claudeUsage: 'CLAUDE_USAGE', claudeStream: 'CLAUDE_STREAM',
       };
       if (map[key]) workerEnv[map[key]] = '1';
     }
@@ -232,6 +279,9 @@ console.log(JSON.stringify({ type: 'text', part: { type: 'text', text: process.e
   if (options.agyPath) workerEnv.QUEEN_AGY_PATH = options.agyPath;
   if (options.codexPath) workerEnv.QUEEN_CODEX_PATH = options.codexPath;
   if (options.opencodePath) workerEnv.QUEEN_OPENCODE_PATH = options.opencodePath;
+  if (options.claudePath) workerEnv.QUEEN_CLAUDE_PATH = options.claudePath;
+  // As when the service itself was started from inside a Claude Code session.
+  if (options.insideClaude) Object.assign(workerEnv, { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'host-session' });
   if (options.printTimeout) workerEnv.QUEEN_PRINT_TIMEOUT = options.printTimeout;
 
   return { root, ...(await startService(t, root, workerEnv)) };
@@ -256,13 +306,13 @@ async function saveWorkflow(request, workflow) {
   });
 }
 
-test('adapter metadata exposes the three runtimes with capabilities', async (t) => {
+test('adapter metadata exposes the four runtimes with capabilities', async (t) => {
   const fx = await fixture(t);
   const { response, body } = await fx.request('/v1/adapters');
   assert.equal(response.status, 200);
   assert.ok(Array.isArray(body.adapters));
   const ids = body.adapters.map((a) => a.id).sort();
-  assert.deepEqual(ids, ['agy', 'codex', 'opencode']);
+  assert.deepEqual(ids, ['agy', 'claude', 'codex', 'opencode']);
   const byId = Object.fromEntries(body.adapters.map((a) => [a.id, a]));
   assert.equal(byId.agy.supportsEffort, false);
   assert.deepEqual(byId.agy.effortLevels, []);
@@ -273,9 +323,14 @@ test('adapter metadata exposes the three runtimes with capabilities', async (t) 
   assert.equal(byId.opencode.supportsVariant, true);
   assert.equal(byId.opencode.modelFormat, 'provider/model');
   assert.equal(byId.opencode.modelPicker, 'provider-search');
+  assert.equal(byId.claude.label, 'Claude Code');
+  assert.equal(byId.claude.supportsEffort, true);
+  assert.deepEqual(byId.claude.effortLevels, ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.equal(byId.claude.defaultEffort, null);
+  assert.equal(byId.claude.supportsVariant, false);
 
   const health = await (await fetch(`${fx.url}/v1/health`)).json();
-  assert.deepEqual(Object.keys(health.adapters).sort(), ['agy', 'codex', 'opencode']);
+  assert.deepEqual(Object.keys(health.adapters).sort(), ['agy', 'claude', 'codex', 'opencode']);
 });
 
 test('legacy AGY effort fields load without controls and cannot override model-selected thinking', async (t) => {
@@ -336,6 +391,16 @@ test('unsupported options are rejected with actionable errors', async (t) => {
       name: 'invalid effort value',
       node: { id: 'w1', name: 'Coder', type: 'codex', model: 'gpt-6-luna', effort: 'turbo', instructions: 'Do.' },
       match: /thinking level/i,
+    },
+    {
+      name: 'variant on claude',
+      node: { id: 'w1', name: 'Claude', type: 'claude', model: 'sonnet', variant: 'fast', instructions: 'Do.' },
+      match: /does not support.*variant/i,
+    },
+    {
+      name: 'codex-only effort on claude',
+      node: { id: 'w1', name: 'Claude', type: 'claude', model: 'sonnet', effort: 'ultra', instructions: 'Do.' },
+      match: /thinking level 'ultra'.*low, medium, high, xhigh, max/i,
     },
     {
       name: 'opencode model without provider',
@@ -399,16 +464,17 @@ test('valid per-adapter options save, reload, and snapshot unchanged', async (t)
   assert.equal(context2.workflow.nodes[2].variant, 'medium');
 });
 
-test('mixed agy/codex/opencode chain runs in order with correct flags and predecessor-only handoffs', async (t) => {
-  const fx = await fixture(t);
+test('mixed agy/codex/opencode/claude chain runs in order with correct flags and predecessor-only handoffs', async (t) => {
+  const fx = await fixture(t, { insideClaude: true });
   await saveWorkflow(fx.request, {
     id: 'w', name: 'Mixed', version: 1, active: true,
     nodes: [
       { id: 'w1', name: 'Scout', type: 'agy', model: 'gemini-3.8-flash-low', instructions: 'Scout.' },
       { id: 'w2', name: 'Coder', type: 'codex', model: 'gpt-6-luna', effort: 'xhigh', instructions: 'Code.' },
       { id: 'w3', name: 'OC', type: 'opencode', model: 'openai/gpt-6-luna', variant: 'medium', instructions: 'Finish.' },
+      { id: 'w4', name: 'Claude', type: 'claude', model: 'opus', effort: 'max', instructions: 'Polish.' },
     ],
-    edges: [{ id: 'e1', source: 'w1', target: 'w2' }, { id: 'e2', source: 'w2', target: 'w3' }],
+    edges: [{ id: 'e1', source: 'w1', target: 'w2' }, { id: 'e2', source: 'w2', target: 'w3' }, { id: 'e3', source: 'w3', target: 'w4' }],
   });
   const workOrder = '## Objective\n\nMixed registry run.\n';
   const { body: accepted } = await fx.request('/v1/gui/jobs', {
@@ -417,17 +483,22 @@ test('mixed agy/codex/opencode chain runs in order with correct flags and predec
   });
   const job = await waitJob(fx.request, accepted.job_id);
   assert.equal(job.status, 'succeeded');
-  assert.equal(job.node_runs.map((n) => n.type).join(','), 'agy,codex,opencode');
+  assert.equal(job.node_runs.map((n) => n.type).join(','), 'agy,codex,opencode,claude');
   assert.equal(job.node_runs[1].effort, 'xhigh');
   assert.equal(job.node_runs[2].variant, 'medium');
+  assert.equal(job.node_runs[3].effort, 'max');
 
   const executions = (await readFile(path.join(fx.root, 'capture', 'executions.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
-  assert.equal(executions.map((e) => e.cli).join(','), 'agy,codex,opencode');
-  const [, codexExec, ocExec] = executions;
+  assert.equal(executions.map((e) => e.cli).join(','), 'agy,codex,opencode,claude');
+  const [, codexExec, ocExec, claudeExec] = executions;
   assert.ok(codexExec.args.includes('model_reasoning_effort=xhigh'));
   assert.ok(codexExec.args.includes('--json'));
   assert.deepEqual(ocExec.args.slice(0, 5), ['run', '--model', 'openai/gpt-6-luna', '--variant', 'medium']);
   assert.ok(ocExec.args.includes('--thinking'));
+  assert.deepEqual(claudeExec.args, ['-p', '--output-format', 'stream-json', '--verbose', '--model', 'opus', '--permission-mode', 'bypassPermissions', '--effort', 'max']);
+  assert.equal(claudeExec.claudecode, null, 'a worker must not inherit the host Claude Code session');
+  assert.ok(claudeExec.prompt.includes('OPENCODE-HANDOFF-PAYLOAD'));
+  assert.equal(job.node_runs[3].session_id, `claude-session-${job.node_runs[3].execution_id}`);
   assert.equal(executions[0].prompt.includes('## Predecessor handoff'), false);
   assert.ok(executions[1].prompt.includes('AGY-HANDOFF-PAYLOAD'));
   assert.ok(executions[2].prompt.includes('CODEX-HANDOFF-PAYLOAD'));
@@ -482,10 +553,11 @@ test('authenticated node transcript stores AGY activity privately and exposes fr
   assert.equal(olderPage.runs[0].job_id, accepted.job_id);
 });
 
-test('Codex and OpenCode stream tool details and explicit reasoning into the private transcript', async (t) => {
+test('Codex, OpenCode and Claude Code stream tool details and explicit reasoning into the private transcript', async (t) => {
   const cases = [
     { adapter: 'codex', model: 'gpt-6-luna', flag: 'coderStream', expected: ['tool', 'message'] },
     { adapter: 'opencode', model: 'openai/gpt-6-luna', flag: 'opencodeStream', expected: ['tool', 'reasoning'] },
+    { adapter: 'claude', model: 'sonnet', flag: 'claudeStream', expected: ['tool', 'reasoning', 'message'] },
   ];
   for (const item of cases) await t.test(item.adapter, async (st) => {
     const fx = await fixture(st, { [item.flag]: true });
@@ -499,8 +571,9 @@ test('Codex and OpenCode stream tool details and explicit reasoning into the pri
     const { body: transcript } = await fx.request(`/v1/jobs/${accepted.job_id}/nodes/worker/transcript?limit=200`);
     const kinds = transcript.events.map((event) => event.kind);
     for (const kind of item.expected) assert.ok(kinds.includes(kind), `${item.adapter} transcript should include ${kind}`);
-    assert.ok(transcript.events.some((event) => event.kind === 'tool' && /Arguments:[\s\S]*Output:[\s\S]*Status/.test(event.content)));
-    if (item.adapter === 'opencode') assert.ok(transcript.events.some((event) => event.kind === 'reasoning' && event.content === 'Explicit thinking block.'));
+    if (item.adapter === 'claude') assert.ok(transcript.events.some((event) => event.kind === 'tool' && event.tool === 'Bash' && /Arguments:[\s\S]*pwd[\s\S]*Output:\n\/project/.test(event.content)));
+    else assert.ok(transcript.events.some((event) => event.kind === 'tool' && /Arguments:[\s\S]*Output:[\s\S]*Status/.test(event.content)));
+    if (item.adapter !== 'codex') assert.ok(transcript.events.some((event) => event.kind === 'reasoning' && event.content === 'Explicit thinking block.'));
   });
 });
 
@@ -568,6 +641,21 @@ test('a failed Codex turn reports the provider message, not only the exit code',
   assert.match(job.error, /Codex reported an error: The 'gpt-6-nonexistent' model is not supported\./);
 });
 
+test('a failed Claude Code turn reports its own message, not only the exit code', async (t) => {
+  const fx = await fixture(t, { claudeErrorResult: true });
+  await saveWorkflow(fx.request, { name: 'Claude error', nodes: [{ id: 'worker', name: 'Worker', type: 'claude', model: 'claude-nonexistent-model-long', instructions: 'Fail.' }], edges: [] });
+  const { body: accepted } = await fx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ work_order: 'Report why Claude Code failed.', submission_id: 'sub-claude-error-result' }),
+  });
+  const job = await waitJob(fx.request, accepted.job_id);
+  assert.equal(job.status, 'failed');
+  assert.equal(job.error, "Claude Code reported an error: There's an issue with the selected model (claude-nonexistent-model-long). It may not exist or you may not have access to it. Run --model to pick a different model.");
+  assert.equal(job.node_runs[0].error_category, 'provider_failure');
+  const { body: transcript } = await fx.request(`/v1/jobs/${accepted.job_id}/nodes/worker/transcript?limit=50`);
+  assert.ok(transcript.events.some((event) => event.kind === 'error' && event.content.includes('issue with the selected model')));
+});
+
 test('large Codex tool output is clipped for transcript storage without breaking the worker result', async (t) => {
   const fx = await fixture(t, { coderLargeStream: true });
   await saveWorkflow(fx.request, { name: 'Large transcript', nodes: [{ id: 'worker', name: 'Worker', type: 'codex', model: 'gpt-6-luna', instructions: 'Return the requested result.' }], edges: [] });
@@ -610,11 +698,11 @@ test('transcript limits preserve final milestones and redact secret-shaped tool 
 });
 
 test('per-adapter blocked results fail the node visibly', async (t) => {
-  for (const [option, cli] of [['agyBlocked', 'agy'], ['coderBlocked', 'codex'], ['opencodeBlocked', 'opencode']]) {
+  for (const [option, cli] of [['agyBlocked', 'agy'], ['coderBlocked', 'codex'], ['opencodeBlocked', 'opencode'], ['claudeBlocked', 'claude']]) {
     await t.test(`${cli} blocked`, async (st) => {
       const fx = await fixture(st, { [option]: true });
-      const type = cli === 'agy' ? 'agy' : cli === 'codex' ? 'codex' : 'opencode';
-      const model = type === 'opencode' ? 'openai/gpt-6-luna' : type === 'codex' ? 'gpt-6-luna' : 'gemini-3.8-flash-low';
+      const type = cli;
+      const model = type === 'opencode' ? 'openai/gpt-6-luna' : type === 'codex' ? 'gpt-6-luna' : type === 'claude' ? 'sonnet' : 'gemini-3.8-flash-low';
       await saveWorkflow(fx.request, {
         name: 'Blocked', nodes: [
           { id: 'w1', name: 'First', type, model, instructions: 'Do.' },
@@ -660,6 +748,14 @@ test('per-adapter malformed and provider failures classify correctly', async (t)
   assert.equal(ocJob.status, 'failed');
   assert.match(ocJob.error, /not valid JSON/i);
 
+  const claudeFx = await fixture(t, { claudeMalformed: true });
+  await saveWorkflow(claudeFx.request, { name: 'M', nodes: [{ id: 'w1', name: 'Solo', type: 'claude', model: 'sonnet', instructions: 'Do.' }], edges: [] });
+  const { body: claudeAccepted } = await claudeFx.request('/v1/gui/jobs', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ work_order: 'M.', submission_id: 'sub-mal-claude' }),
+  });
+  const claudeJob = await waitJob(claudeFx.request, claudeAccepted.job_id);
+  assert.equal(claudeJob.node_runs[0].error_category, 'contract_violation');
+
   const errFx = await fixture(t, { opencodeErrorEvent: true });
   await saveWorkflow(errFx.request, { name: 'M', nodes: [{ id: 'w1', name: 'Solo', type: 'opencode', model: 'openai/gpt-6-luna', instructions: 'Do.' }], edges: [] });
   const { body: errAccepted } = await errFx.request('/v1/gui/jobs', {
@@ -675,12 +771,13 @@ test('missing executable fails visibly without hiding other adapters', async (t)
     { id: 'agy', pathKey: 'agyPath', model: 'gemini-3.8-flash-low' },
     { id: 'codex', pathKey: 'codexPath', model: 'gpt-6-luna' },
     { id: 'opencode', pathKey: 'opencodePath', model: 'openai/gpt-6-luna' },
+    { id: 'claude', pathKey: 'claudePath', model: 'sonnet' },
   ];
   for (const c of cases) {
     await t.test(`${c.id} missing executable`, async (st) => {
       const fx = await fixture(st, { [c.pathKey]: missing });
       const { body } = await fx.request('/v1/models');
-      // The other two runtimes still list; only the missing one errors.
+      // The other runtimes still list; only the missing one errors.
       for (const other of cases) {
         if (other.id === c.id) {
           assert.deepEqual(body[other.id], []);
@@ -719,6 +816,7 @@ test('shared conformance: success reports activity and null usage for every adap
     { id: 'agy', model: 'gemini-3.8-flash-low' },
     { id: 'codex', model: 'gpt-6-luna' },
     { id: 'opencode', model: 'openai/gpt-6-luna' },
+    { id: 'claude', model: 'sonnet' },
   ];
   for (const c of cases) {
     await t.test(`${c.id} success`, async (st) => {
@@ -746,6 +844,7 @@ test('shared conformance: usage is present when reported for every adapter', asy
     { id: 'agy', model: 'gemini-3.8-flash-low', usageKey: 'agyUsage', expected: { input_tokens: 148, output_tokens: 45, cached_input_tokens: 25, cache_read_tokens: 25, reasoning_tokens: 5, provider: 'google', model: 'gemini-3.8-flash-low', scope: 'cumulative', accounting_scope: 'execution', source: 'agy-step-usage+result-total-verified', trusted: true, complete: false, identity_consistent: true } },
     { id: 'codex', model: 'gpt-6-luna', usageKey: 'coderUsage', expected: { input_tokens: 7, output_tokens: 8, provider: 'openai', model: 'gpt-6-luna', scope: 'unknown', accounting_scope: 'unknown', source: 'assistant-reported', trusted: false, complete: false, identity_consistent: true } },
     { id: 'opencode', model: 'openai/gpt-6-luna', usageKey: 'opencodeUsage', expected: { input_tokens: 9, output_tokens: 10, provider: 'openai', model: 'openai/gpt-6-luna', scope: 'unknown', accounting_scope: 'unknown', source: 'opencode-json-event', trusted: true, complete: false, identity_consistent: true } },
+    { id: 'claude', model: 'sonnet', usageKey: 'claudeUsage', expected: { input_tokens: 123, output_tokens: 40, cached_input_tokens: 100, cache_read_tokens: 100, cache_write_tokens: 20, reasoning_tokens: 12, provider_cost_usd: 0.0125, provider: 'anthropic', model: 'sonnet', scope: 'cumulative', accounting_scope: 'execution', source: 'claude-result-usage', trusted: true, complete: true, identity_consistent: true } },
   ];
   for (const c of cases) {
     await t.test(`${c.id} usage`, async (st) => {
@@ -756,7 +855,9 @@ test('shared conformance: usage is present when reported for every adapter', asy
       });
       const job = await waitJob(fx.request, accepted.job_id);
       assert.equal(job.status, 'succeeded');
-      assert.deepEqual(job.node_runs[0].usage, c.expected);
+      const { session_id: sessionId, ...usage } = job.node_runs[0].usage;
+      assert.deepEqual(usage, c.expected);
+      assert.equal(sessionId, c.id === 'claude' ? job.node_runs[0].session_id : undefined);
     });
   }
 });
@@ -766,6 +867,7 @@ test('timeout is classified through the shared execution boundary', async (t) =>
     { id: 'agy', model: 'gemini-3.8-flash-low', hangKey: 'agyHang' },
     { id: 'codex', model: 'gpt-6-luna', hangKey: 'coderHang' },
     { id: 'opencode', model: 'openai/gpt-6-luna', hangKey: 'opencodeHang' },
+    { id: 'claude', model: 'sonnet', hangKey: 'claudeHang' },
   ];
   for (const c of cases) {
     await t.test(`${c.id} timeout`, async (st) => {

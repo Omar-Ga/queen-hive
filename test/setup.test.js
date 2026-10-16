@@ -23,7 +23,7 @@ async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'queen-setup-'));
   const env = {
     ...process.env, QUEEN_PORT: String(await freePort()), QUEEN_DATA_DIR: path.join(root, 'state'), QUEEN_PROJECT_ROOT: root,
-    QUEEN_AGY_PATH: path.join(root, 'no-agy'), QUEEN_CODEX_PATH: path.join(root, 'no-codex'), QUEEN_OPENCODE_PATH: path.join(root, 'no-opencode'),
+    QUEEN_AGY_PATH: path.join(root, 'no-agy'), QUEEN_CODEX_PATH: path.join(root, 'no-codex'), QUEEN_OPENCODE_PATH: path.join(root, 'no-opencode'), QUEEN_CLAUDE_PATH: path.join(root, 'no-claude'),
   };
   delete env.QUEEN_URL; delete env.QUEEN_TOKEN;
   const q = async (...args) => {

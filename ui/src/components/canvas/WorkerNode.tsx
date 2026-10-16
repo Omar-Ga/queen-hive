@@ -50,8 +50,8 @@ export const WorkerNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       </div>
       <div className="worker-node-body">
         <div className="node-badge-row">
-          <span className={`node-pill ${node.type === 'codex' ? 'codex-pill' : node.type === 'opencode' ? 'opencode-pill' : 'agy-pill'}`}>
-            {node.type === 'codex' ? 'Codex' : node.type === 'opencode' ? 'OpenCode' : node.type === 'agy' ? 'AGY' : node.type}
+          <span className={`node-pill ${node.type === 'codex' ? 'codex-pill' : node.type === 'opencode' ? 'opencode-pill' : node.type === 'claude' ? 'claude-pill' : 'agy-pill'}`}>
+            {node.type === 'codex' ? 'Codex' : node.type === 'opencode' ? 'OpenCode' : node.type === 'claude' ? 'Claude Code' : node.type === 'agy' ? 'AGY' : node.type}
           </span>
           {Array.isArray(node.skills) && node.skills.length > 0 && (
             <span className="node-pill skills-pill">
@@ -64,7 +64,7 @@ export const WorkerNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           {node.model ? <code title={node.model}>{node.model}</code> : <code className="node-model-missing">choose a model</code>}
         </div>
         {node.modelNote === 'unknown' && <span className="node-warning" title="This CLI does not list this model. Check the spelling; custom models still run.">Model not in the CLI's list</span>}
-        {(node.type === 'codex' || node.type === 'opencode') && (
+        {(node.type === 'codex' || node.type === 'opencode' || node.type === 'claude') && (
           <div className="node-meta-line">
             <span>Thinking</span>
             <code>{node.effort?.trim() || node.variant?.trim() || 'auto'}</code>

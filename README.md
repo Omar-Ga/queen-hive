@@ -1,8 +1,8 @@
 # Queen–Worker Workflow
 
-This app runs saved worker workflows against a per-submission target directory, including ordinary non-Git directories. `queenctl submit` uses the shell's current working directory as the target; the work-order file can live elsewhere. Configure AGY, Codex, and OpenCode workers in a linear sequence, with an optional repair loop. The UI and loopback API run together; jobs and configuration live outside the target at `~/.local/state/queen-worker` by default.
+This app runs saved worker workflows against a per-submission target directory, including ordinary non-Git directories. `queenctl submit` uses the shell's current working directory as the target; the work-order file can live elsewhere. Configure AGY, Codex, OpenCode, and Claude Code workers in a linear sequence, with an optional repair loop. The UI and loopback API run together; jobs and configuration live outside the target at `~/.local/state/queen-worker` by default.
 
-> **Testing phase.** Queen drives each worker CLI with its own safety prompts turned off: Codex runs with its sandbox disabled, AGY auto-approves, OpenCode runs with `--auto`. Workers can change anything the CLI can reach, not only the target project. Point Queen at projects under version control and review changes before keeping them. Sandboxing for the CLIs that support it comes later. Linux and Windows are supported; macOS is not.
+> **Testing phase.** Queen drives each worker CLI with its own safety prompts turned off: Codex runs with its sandbox disabled, AGY auto-approves, OpenCode runs with `--auto`, Claude Code with `--permission-mode bypassPermissions`. Workers can change anything the CLI can reach, not only the target project. Point Queen at projects under version control and review changes before keeping them. Sandboxing for the CLIs that support it comes later. Linux and Windows are supported; macOS is not.
 
 ## Quick start
 
@@ -18,7 +18,7 @@ queenctl service start      # background service + canvas at http://127.0.0.1:41
 queenctl doctor             # what is missing, with a fix for each
 ```
 
-Sign in to at least one worker CLI (`codex login`, `opencode providers login`, or run `agy` once), then ask your agent to delegate work to Queen, or open the canvas and pick **New workflow** to start from a template.
+Sign in to at least one worker CLI (`codex login`, `opencode providers login`, `claude auth login`, or run `agy` once), then ask your agent to delegate work to Queen, or open the canvas and pick **New workflow** to start from a template.
 
 ## Run it for development
 
@@ -27,7 +27,7 @@ npm install
 npm run dev
 ```
 
-Open [http://127.0.0.1:4174](http://127.0.0.1:4174). The service uses `agy`, `codex`, and `opencode` from `PATH`; override locations with `QUEEN_AGY_PATH`, `QUEEN_CODEX_PATH`, and `QUEEN_OPENCODE_PATH`. `QUEEN_PROJECT_ROOT` sets the default target for clients that omit one (including the UI). Set `QUEEN_DATA_DIR` to change persistent storage; it must remain outside every submitted target.
+Open [http://127.0.0.1:4174](http://127.0.0.1:4174). The service uses `agy`, `codex`, `opencode`, and `claude` from `PATH`; override locations with `QUEEN_AGY_PATH`, `QUEEN_CODEX_PATH`, `QUEEN_OPENCODE_PATH`, and `QUEEN_CLAUDE_PATH`. `QUEEN_PROJECT_ROOT` sets the default target for clients that omit one (including the UI). Set `QUEEN_DATA_DIR` to change persistent storage; it must remain outside every submitted target.
 
 Install the small CLI once with `npm link` from this repository. Then submit and follow separately:
 

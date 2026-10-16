@@ -133,6 +133,7 @@ details > summary::marker { color: var(--text-muted); }
 .node-status-tag { font-size: 12px; font-weight: 550; color: var(--text-muted); }
 .node-pill.agy-pill { color: var(--accent-purple); background: color-mix(in srgb, var(--accent-purple) 10%, transparent); }
 .node-pill.skills-pill, .node-pill.opencode-pill { color: var(--accent-primary); background: var(--green-soft); }
+.node-pill.claude-pill { color: var(--accent-amber); background: var(--amber-soft); }
 .service-error, .canvas-error-banner, .notice, .job-error { padding: 12px 16px; border-radius: var(--radius-sm); background: var(--red-soft); border: 1px solid color-mix(in srgb, var(--accent-rose) 40%, var(--border-subtle)); color: var(--text-main); font-size: 14px; }
 .service-error, .canvas-error-banner { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 10px; }
 .notice { background: var(--amber-soft); border-color: var(--border-subtle); }

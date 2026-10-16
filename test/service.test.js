@@ -33,6 +33,7 @@ async function startService(t, root, extraEnv = {}, cwd = repoRoot) {
       QUEEN_AGY_PATH: path.join(root, 'fake-agy.mjs'),
       QUEEN_CODEX_PATH: path.join(root, 'fake-codex.mjs'),
       QUEEN_OPENCODE_PATH: path.join(root, 'fake-opencode.mjs'),
+      QUEEN_CLAUDE_PATH: path.join(root, 'fake-claude.mjs'),
       QUEEN_PRINT_TIMEOUT: '10s',
       CAPTURE_DIR: path.join(root, 'capture'),
       ...extraEnv,
@@ -252,10 +253,18 @@ console.log(JSON.stringify({ type: 'tool_use', part: { tool: 'read' } }));
 console.log(JSON.stringify({ type: 'text', part: { type: 'text', text: process.env.OPENCODE_BAD_JSON ? 'not json' : JSON.stringify(result), time: { end: Date.now() } } }));
 `;
 
+  const claude = `#!/usr/bin/env node
+if (process.argv[2] === 'auth') { console.log(JSON.stringify({ loggedIn: true })); process.exit(0); }
+for await (const _chunk of process.stdin) {}
+const result = JSON.stringify({ status: 'completed', result: 'Claude task verified.', handoff: 'CLAUDE-HANDOFF-PAYLOAD' });
+console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result, session_id: 'claude-session', permission_denials: [] }));
+`;
+
   await Promise.all([
     writeFile(path.join(root, 'fake-agy.mjs'), agy, { mode: 0o755 }),
     writeFile(path.join(root, 'fake-codex.mjs'), codex, { mode: 0o755 }),
     writeFile(path.join(root, 'fake-opencode.mjs'), opencode, { mode: 0o755 }),
+    writeFile(path.join(root, 'fake-claude.mjs'), claude, { mode: 0o755 }),
   ]);
 
   const workerEnv = {
@@ -1788,6 +1797,8 @@ test('model catalog lists live AGY and Codex models with hidden entries filtered
   assert.equal(body.agy[0].label, 'Gemini 3.8 Flash (Low)');
   // Hidden Codex entries (codex-auto-review) are filtered out.
   assert.deepEqual(body.codex.map((m) => m.id), ['gpt-6-luna', 'gpt-6-astra']);
+  // Claude Code has no listing command: its aliases come once the CLI answers.
+  assert.deepEqual(body.claude.slice(0, 4).map((m) => m.id), ['fable', 'opus', 'sonnet', 'haiku']);
   assert.deepEqual(body.errors, {});
   const luna = body.codex.find((m) => m.id === 'gpt-6-luna');
   assert.equal(luna.default_effort, 'medium');
@@ -4456,6 +4467,7 @@ test('slice 06: failed manifest move aborts migration without persisting', async
       QUEEN_AGY_PATH: path.join(root, 'fake-agy.mjs'),
       QUEEN_CODEX_PATH: path.join(root, 'fake-codex.mjs'),
       QUEEN_OPENCODE_PATH: path.join(root, 'fake-opencode.mjs'),
+      QUEEN_CLAUDE_PATH: path.join(root, 'fake-claude.mjs'),
       CAPTURE_DIR: path.join(root, 'capture'),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
