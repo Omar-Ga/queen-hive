@@ -14,7 +14,7 @@ const ids = {
 };
 const claudeResult = (text, extra = {}) => ({ type: 'result', subtype: 'success', is_error: false, result: text, permission_denials: [], ...extra });
 const finals = {
-  codex: { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(result) } },
+  codex: { type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text: JSON.stringify(result) } },
   agy: { event: 'result', result: { result: { status: 'SUCCESS', structured_output: result } } },
   opencode: { type: 'text', part: { type: 'text', text: JSON.stringify(result), time: { end: 1 } } },
   claude: claudeResult(JSON.stringify(result), { structured_output: result }),
@@ -69,6 +69,7 @@ for (const type of Object.keys(ids)) {
     const nativeError = type === 'agy'
       ? { event: 'result', result: { result: { status: 'ERROR' } } }
       : type === 'claude' ? claudeResult('API Error: 529 Overloaded', { is_error: true })
+      : type === 'codex' ? { type: 'turn.failed', error: { message: 'Provider failed.' } }
       : { type: 'error', error: 'Provider failed.' };
     const failed = await fixture(t, type, [ids[type]('session-one'), type === 'claude' ? nativeError : proseFinal, ...(type === 'claude' ? [] : [nativeError])]);
     await assert.rejects(failed.run({ getRecordedResult }), /ERROR|reported an error/);
@@ -140,14 +141,20 @@ test('AGY fresh calls ignore legacy effort, preserve the selected model, and rep
   assert.equal(fx.usage[0].cache_write_tokens, 1);
 });
 
-test('Codex keeps session snapshots separate from current invocation usage', async (t) => {
-  const fx = await fixture(t, 'codex', [ids.codex('codex-one'),
-    { type: 'token_count', total_token_usage: { input_tokens: 100, output_tokens: 30 } },
-    finals.codex, { type: 'turn.completed', usage: { input_tokens: 12, output_tokens: 4 } },
+test('Codex bills the turn.completed usage of this invocation, also when resumed', async (t) => {
+  // Captured from codex-cli 0.159.2: a resumed turn reports only its own requests.
+  const usage = { input_tokens: 65987, cached_input_tokens: 48896, cache_write_input_tokens: 0, output_tokens: 69, reasoning_output_tokens: 4 };
+  const fx = await fixture(t, 'codex', [ids.codex('codex-one'), { type: 'turn.started' },
+    { type: 'item.completed', item: { id: 'item_0', type: 'command_execution', command: "/usr/bin/bash -lc 'pwd'", aggregated_output: '/project', exit_code: 0, status: 'completed' } },
+    finals.codex, { type: 'turn.completed', usage },
   ]);
   await fx.run({ resumeSessionId: 'codex-one' });
-  assert.equal(fx.usage.find((value) => value.accounting_scope === 'session').input_tokens, 100);
-  assert.equal(fx.usage.find((value) => value.accounting_scope === 'execution').input_tokens, 12);
+  assert.equal(fx.usage.length, 1);
+  assert.equal(fx.usage[0].accounting_scope, 'execution');
+  assert.equal(fx.usage[0].input_tokens, 65987);
+  assert.equal(fx.usage[0].cache_read_tokens, 48896);
+  assert.equal(fx.usage[0].reasoning_tokens, 4);
+  assert.equal(fx.usage[0].complete, true);
 });
 
 test('OpenCode resumed exports bill only new assistant messages', async (t) => {
@@ -191,10 +198,10 @@ test('resumed Codex preserves current invocation usage when canceled', async (t)
 });
 
 test('worker-authored session fields do not establish native identity', async (t) => {
-  const fx = await fixture(t, 'codex', [{ ...result, thread_id: 'invented', usage: { input_tokens: 8, output_tokens: 2 } }]);
+  const authored = { type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text: JSON.stringify({ ...result, thread_id: 'invented' }), thread_id: 'invented' } };
+  const fx = await fixture(t, 'codex', [authored, { type: 'turn.completed', usage: { input_tokens: 8, output_tokens: 2 }, thread_id: 'invented' }]);
   await assert.rejects(fx.run({ resumeSessionId: 'invented' }), (error) => error.code === 'session_unavailable');
   assert.deepEqual(fx.sessions, []);
-  assert.equal(fx.usage[0].accounting_scope, 'unknown');
 });
 
 test('replaced session identity makes all invocation counters untrusted diagnostics', async (t) => {
@@ -202,7 +209,7 @@ test('replaced session identity makes all invocation counters untrusted diagnost
     const counters = { input_tokens: 10, output_tokens: 3, thinking_tokens: 2, cache_read_tokens: 4, cache_write_tokens: 1 };
     const events = [ids[type]('expected-session'), ids[type]('replacement-session')];
     if (type === 'agy') events.push({ event: 'step_update', step_update: { id: 'one', usage: counters } }, { ...finals.agy, usage: counters });
-    else if (type === 'codex') events.push({ type: 'turn.completed', usage: counters }, { type: 'token_count', total_token_usage: counters }, finals.codex);
+    else if (type === 'codex') events.push(finals.codex, { type: 'turn.completed', usage: counters });
     else if (type === 'claude') events.push({ ...finals.claude, session_id: 'replacement-session', usage: { input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 4, cache_creation_input_tokens: 1 } });
     else events.push({ type: 'progress', usage: counters }, finals.opencode);
     const fx = await fixture(t, type, events);

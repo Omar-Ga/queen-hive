@@ -2,9 +2,11 @@ import React from 'react';
 import { Handle, Position, useStore, type NodeProps } from '@xyflow/react';
 import { FiAlertCircle, FiCheckCircle, FiClock, FiCpu, FiLoader, FiTrash2 } from 'react-icons/fi';
 import type { WorkerNodeData } from '../../state/store';
+import { findAdapter, hasThinkingLevel, useAdapters } from '../../state/adapters';
 
 export const WorkerNode: React.FC<NodeProps> = ({ id, data, selected }) => {
   const node = data as unknown as WorkerNodeData;
+  const adapter = findAdapter(useAdapters(), node.type);
   const zoom = useStore((state) => state.transform[2]);
   const textScale = Math.min(1.5, Math.max(1, .85 / zoom));
   const icon = node.status === 'running'
@@ -50,8 +52,8 @@ export const WorkerNode: React.FC<NodeProps> = ({ id, data, selected }) => {
       </div>
       <div className="worker-node-body">
         <div className="node-badge-row">
-          <span className={`node-pill ${node.type === 'codex' ? 'codex-pill' : node.type === 'opencode' ? 'opencode-pill' : node.type === 'claude' ? 'claude-pill' : 'agy-pill'}`}>
-            {node.type === 'codex' ? 'Codex' : node.type === 'opencode' ? 'OpenCode' : node.type === 'claude' ? 'Claude Code' : node.type === 'agy' ? 'AGY' : node.type}
+          <span className={`node-pill ${node.type}-pill`}>
+            {adapter?.label || node.type}
           </span>
           {Array.isArray(node.skills) && node.skills.length > 0 && (
             <span className="node-pill skills-pill">
@@ -64,7 +66,7 @@ export const WorkerNode: React.FC<NodeProps> = ({ id, data, selected }) => {
           {node.model ? <code title={node.model}>{node.model}</code> : <code className="node-model-missing">choose a model</code>}
         </div>
         {node.modelNote === 'unknown' && <span className="node-warning" title="This CLI does not list this model. Check the spelling; custom models still run.">Model not in the CLI's list</span>}
-        {(node.type === 'codex' || node.type === 'opencode' || node.type === 'claude') && (
+        {hasThinkingLevel(adapter) && (
           <div className="node-meta-line">
             <span>Thinking</span>
             <code>{node.effort?.trim() || node.variant?.trim() || 'auto'}</code>

@@ -67,6 +67,9 @@ export function opencodeMetadata() {
     id: 'opencode',
     label: 'OpenCode',
     cli: 'opencode',
+    origin: '',
+    install: 'npm install -g opencode-ai',
+    signIn: 'run `opencode providers login` (the opencode/*-free models need no sign-in)',
     defaultModel: OPENCODE_DEFAULT_MODEL,
     modelFormat: 'provider/model',
     supportsEffort: false,
@@ -87,7 +90,7 @@ export function validateOpenCodeWorker({ model, effort, variant } = {}, workerNa
     return `Worker '${workerName}' must specify an OpenCode model as provider/model.`;
   }
   if (effort !== undefined && effort !== null && String(effort).trim() !== '') {
-    return `Worker '${workerName}' uses the OpenCode adapter, which does not support a Codex thinking level (effort). Remove effort or switch to the Codex adapter.`;
+    return `Worker '${workerName}' uses the OpenCode adapter, which does not support a separate thinking level (effort); OpenCode uses variant. Remove effort or switch to the Codex or Claude Code adapter.`;
   }
   if (variant !== undefined && typeof variant !== 'string') {
     return `Worker '${workerName}' has an invalid OpenCode variant.`;

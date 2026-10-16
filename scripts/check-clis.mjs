@@ -25,7 +25,7 @@ import { getAdapterCommand } from '../src/adapters/registry.js';
 import { execCli, findExecutable } from '../src/platform.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERIFIED = { agy: '1.3.5', codex: '0.159.2', opencode: '1.18.33', claude: '2.1.301' };
+const VERIFIED = { agy: '1.4.0', codex: '0.159.2', opencode: '1.18.33', claude: '2.1.301' };
 const PLAN = {
   agy: { model: process.env.CHECK_AGY_MODEL || 'gemini-3.8-flash-low' },
   codex: { model: process.env.CHECK_CODEX_MODEL || 'gpt-6-luna', effort: process.env.CHECK_CODEX_EFFORT || 'low' },

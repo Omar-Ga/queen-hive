@@ -129,35 +129,36 @@ for await (const chunk of process.stdin) prompt += chunk;
 const execution = { cli: 'codex', prompt, args: process.argv.slice(2), cwd: process.cwd() };
 appendFileSync(process.env.CAPTURE_DIR + '/executions.jsonl', JSON.stringify(execution) + '\\n');
 appendFileSync(process.env.CAPTURE_DIR + '/order.txt', 'codex\\n');
-if (process.env.CODER_USAGE_BEFORE_HANG) console.log(JSON.stringify({ type: 'turn.completed', thread_id: 'thread-test', turn_id: 'turn-test', usage: { input_tokens: 29, output_tokens: 11, cached_input_tokens: 7, cache_write_tokens: 2 } }));
+const args = process.argv.slice(2);
+// Real codex exec --json shapes (codex-cli 0.159.2): thread.started, then
+// item.completed per tool and message, then turn.completed with usage.
+const thread = args.includes('resume') ? args[args.length - 2] : 'codex-thread-' + (process.env.QUEEN_EXECUTION_ID || 'one');
+const emit = (event) => console.log(JSON.stringify(event));
+const item = (value) => emit({ type: 'item.completed', item: { id: 'item_' + Math.random().toString(36).slice(2), ...value } });
+if (process.env.CODER_MALFORMED) { console.log('not-json-at-all {{{'); process.exit(0); }
+emit({ type: 'thread.started', thread_id: thread });
+emit({ type: 'turn.started' });
+if (process.env.CODER_USAGE_BEFORE_HANG) emit({ type: 'turn.completed', usage: { input_tokens: 29, cached_input_tokens: 7, cache_write_input_tokens: 2, output_tokens: 11, reasoning_output_tokens: 0 } });
 if (process.env.CODER_HANG || process.env.CODER_USAGE_BEFORE_HANG) { await new Promise((resolve) => setTimeout(resolve, 60_000)); process.exit(0); }
-if (process.env.CODER_STREAM && process.env.CODER_FAIL) {
-  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'pwd', aggregated_output: '/project', status: 'completed', exit_code: 0 } }));
-}
-if (process.env.CODER_LARGE_STREAM) console.log(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'cat large.txt', aggregated_output: 'large-output '.repeat(12_000), status: 'completed', exit_code: 0 } }));
+if (process.env.CODER_STREAM) item({ type: 'command_execution', command: "/usr/bin/bash -lc 'pwd'", aggregated_output: '/project', exit_code: 0, status: 'completed' });
+if (process.env.CODER_LARGE_STREAM) item({ type: 'command_execution', command: "/usr/bin/bash -lc 'cat large.txt'", aggregated_output: 'large-output '.repeat(12_000), exit_code: 0, status: 'completed' });
 if (process.env.CODER_FAIL) process.exit(17);
 if (process.env.CODER_TURN_FAILED) {
   const providerError = JSON.stringify({ type: 'error', status: 400, error: { type: 'invalid_request_error', message: "The 'gpt-6-nonexistent' model is not supported." } });
-  console.log(JSON.stringify({ type: 'thread.started', thread_id: 'thread-turn-failed' }));
-  console.log(JSON.stringify({ type: 'error', message: providerError }));
-  console.log(JSON.stringify({ type: 'turn.failed', error: { message: providerError } }));
+  emit({ type: 'error', message: providerError });
+  emit({ type: 'turn.failed', error: { message: providerError } });
   process.exit(1);
 }
-if (process.env.CODER_MALFORMED) { console.log('not-json-at-all {{{'); process.exit(0); }
 process.stderr.write('codex progress\\n');
 const blocked = Boolean(process.env.CODER_BLOCKED);
 const result = {
   status: blocked ? 'blocked' : 'completed',
   result: blocked ? 'Codex blocker reported.' : 'Codex task verified.',
   handoff: 'CODEX-HANDOFF-PAYLOAD',
-  ...(process.env.CODER_USAGE ? { usage: { input_tokens: 7, output_tokens: 8 } } : {}),
 };
-if (process.env.CODER_STREAM) {
-  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'pwd', aggregated_output: '/project', status: 'completed', exit_code: 0, duration_ms: 12 } }));
-  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(result) } }));
-} else {
-console.log(JSON.stringify(result));
-}
+if (process.env.CODER_STREAM) item({ type: 'reasoning', text: 'Checking the folder first.' });
+item({ type: 'agent_message', text: JSON.stringify(result) });
+emit({ type: 'turn.completed', ...(process.env.CODER_USAGE ? { usage: { input_tokens: 7, cached_input_tokens: 3, cache_write_input_tokens: 0, output_tokens: 8, reasoning_output_tokens: 2 } } : {}) });
 `;
 
 const opencode = `#!/usr/bin/env node
@@ -237,6 +238,8 @@ if (process.env.CLAUDE_STREAM) {
   emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'Explicit thinking block.', signature: 'sig' }] } });
   emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'pwd', description: 'Show folder' } }] } });
   emit({ type: 'user', message: { role: 'user', content: [{ tool_use_id: 'toolu_1', type: 'tool_result', content: '/project', is_error: false }] } });
+  emit({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_2', name: 'Read', input: { file_path: '/home/someone/projects/queen-hive/src/adapters/registry.js' } }] } });
+  emit({ type: 'user', message: { role: 'user', content: [{ tool_use_id: 'toolu_2', type: 'tool_result', content: 'const token = ghp_abcdefghijklmnopqrstuvwxyz0123456789;', is_error: false }] } });
 }
 const result = {
   status: process.env.CLAUDE_BLOCKED ? 'blocked' : 'completed',
@@ -555,7 +558,7 @@ test('authenticated node transcript stores AGY activity privately and exposes fr
 
 test('Codex, OpenCode and Claude Code stream tool details and explicit reasoning into the private transcript', async (t) => {
   const cases = [
-    { adapter: 'codex', model: 'gpt-6-luna', flag: 'coderStream', expected: ['tool', 'message'] },
+    { adapter: 'codex', model: 'gpt-6-luna', flag: 'coderStream', expected: ['tool', 'reasoning', 'message'] },
     { adapter: 'opencode', model: 'openai/gpt-6-luna', flag: 'opencodeStream', expected: ['tool', 'reasoning'] },
     { adapter: 'claude', model: 'sonnet', flag: 'claudeStream', expected: ['tool', 'reasoning', 'message'] },
   ];
@@ -571,7 +574,13 @@ test('Codex, OpenCode and Claude Code stream tool details and explicit reasoning
     const { body: transcript } = await fx.request(`/v1/jobs/${accepted.job_id}/nodes/worker/transcript?limit=200`);
     const kinds = transcript.events.map((event) => event.kind);
     for (const kind of item.expected) assert.ok(kinds.includes(kind), `${item.adapter} transcript should include ${kind}`);
-    if (item.adapter === 'claude') assert.ok(transcript.events.some((event) => event.kind === 'tool' && event.tool === 'Bash' && /Arguments:[\s\S]*pwd[\s\S]*Output:\n\/project/.test(event.content)));
+    if (item.adapter === 'claude') {
+      assert.ok(transcript.events.some((event) => event.kind === 'tool' && event.tool === 'Bash' && /Arguments:[\s\S]*pwd[\s\S]*Output:\n\/project/.test(event.content)));
+      // Transcripts keep paths legible and still hide known secret shapes.
+      const read = transcript.events.find((event) => event.tool === 'Read');
+      assert.match(read.content, /\/home\/someone\/projects\/queen-hive\/src\/adapters\/registry\.js/);
+      assert.equal(read.content.includes('ghp_abcdefghijklmnopqrstuvwxyz0123456789'), false);
+    }
     else assert.ok(transcript.events.some((event) => event.kind === 'tool' && /Arguments:[\s\S]*Output:[\s\S]*Status/.test(event.content)));
     if (item.adapter !== 'codex') assert.ok(transcript.events.some((event) => event.kind === 'reasoning' && event.content === 'Explicit thinking block.'));
   });
@@ -842,7 +851,7 @@ test('shared conformance: success reports activity and null usage for every adap
 test('shared conformance: usage is present when reported for every adapter', async (t) => {
   const cases = [
     { id: 'agy', model: 'gemini-3.8-flash-low', usageKey: 'agyUsage', expected: { input_tokens: 148, output_tokens: 45, cached_input_tokens: 25, cache_read_tokens: 25, reasoning_tokens: 5, provider: 'google', model: 'gemini-3.8-flash-low', scope: 'cumulative', accounting_scope: 'execution', source: 'agy-step-usage+result-total-verified', trusted: true, complete: false, identity_consistent: true } },
-    { id: 'codex', model: 'gpt-6-luna', usageKey: 'coderUsage', expected: { input_tokens: 7, output_tokens: 8, provider: 'openai', model: 'gpt-6-luna', scope: 'unknown', accounting_scope: 'unknown', source: 'assistant-reported', trusted: false, complete: false, identity_consistent: true } },
+    { id: 'codex', model: 'gpt-6-luna', usageKey: 'coderUsage', expected: { input_tokens: 7, output_tokens: 8, cached_input_tokens: 3, cache_write_tokens: 0, reasoning_tokens: 2, cache_read_tokens: 3, provider: 'openai', model: 'gpt-6-luna', scope: 'per-request', accounting_scope: 'execution', source: 'codex-turn-usage', trusted: true, complete: true, identity_consistent: true } },
     { id: 'opencode', model: 'openai/gpt-6-luna', usageKey: 'opencodeUsage', expected: { input_tokens: 9, output_tokens: 10, provider: 'openai', model: 'openai/gpt-6-luna', scope: 'unknown', accounting_scope: 'unknown', source: 'opencode-json-event', trusted: true, complete: false, identity_consistent: true } },
     { id: 'claude', model: 'sonnet', usageKey: 'claudeUsage', expected: { input_tokens: 123, output_tokens: 40, cached_input_tokens: 100, cache_read_tokens: 100, cache_write_tokens: 20, reasoning_tokens: 12, provider_cost_usd: 0.0125, provider: 'anthropic', model: 'sonnet', scope: 'cumulative', accounting_scope: 'execution', source: 'claude-result-usage', trusted: true, complete: true, identity_consistent: true } },
   ];
@@ -857,7 +866,7 @@ test('shared conformance: usage is present when reported for every adapter', asy
       assert.equal(job.status, 'succeeded');
       const { session_id: sessionId, ...usage } = job.node_runs[0].usage;
       assert.deepEqual(usage, c.expected);
-      assert.equal(sessionId, c.id === 'claude' ? job.node_runs[0].session_id : undefined);
+      assert.equal(sessionId, ['claude', 'codex'].includes(c.id) ? job.node_runs[0].session_id : undefined);
     });
   }
 });
@@ -887,7 +896,7 @@ test('timeout is classified through the shared execution boundary', async (t) =>
 test('reported usage survives worker timeouts', async (t) => {
   for (const item of [
     { type: 'agy', model: 'gemini-3.8-flash-low', flag: 'agyUsageBeforeHang', input: 23, output: 6, scope: 'cumulative' },
-    { type: 'codex', model: 'gpt-6-luna', flag: 'coderUsageBeforeHang', input: 29, output: 11, scope: 'cumulative' },
+    { type: 'codex', model: 'gpt-6-luna', flag: 'coderUsageBeforeHang', input: 29, output: 11, scope: 'per-request' },
     { type: 'opencode', model: 'muse/spark-1.3', flag: 'opencodeExportUsage', input: 48, output: 15, scope: 'per-request' },
   ]) {
     await t.test(item.type, async (st) => {
