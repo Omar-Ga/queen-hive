@@ -18,7 +18,7 @@ queenctl service start      # background service + canvas at http://127.0.0.1:41
 queenctl doctor             # what is missing, with a fix for each
 ```
 
-Sign in to at least one worker CLI (`codex login`, `opencode providers login`, `claude auth login`, or run `agy` once), then ask your agent to delegate work to Queen, or open the canvas and pick **New workflow** to start from a template.
+Sign in to at least one worker CLI (`codex login`, `opencode auth login`, `claude auth login`, or run `agy` once), then ask your agent to delegate work to Queen, or open the canvas and pick **New workflow** to start from a template.
 
 ## Run it for development
 

@@ -84,7 +84,7 @@ installed and signed in:
 | CLI | Install | Sign in (the user does this) |
 |---|---|---|
 | Codex | `npm install -g @openai/codex` | `codex login` |
-| OpenCode | `npm install -g opencode-ai` | `opencode providers login` (its `opencode/...-free` models need none) |
+| OpenCode | `npm install -g opencode-ai` | `opencode auth login` (its `opencode/...-free` models need none) |
 | AGY | the Antigravity CLI installer | run `agy` once and sign in |
 | Claude Code | `npm install -g @anthropic-ai/claude-code` | `claude auth login` |
 

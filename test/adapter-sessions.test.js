@@ -9,7 +9,7 @@ const result = { status: 'completed', result: 'Verified.', handoff: 'Ready.' };
 const ids = {
   codex: (id) => ({ type: 'thread.started', thread_id: id }),
   agy: (id) => ({ event: 'start', conversation_id: id }),
-  opencode: (id) => ({ type: 'step-start', sessionID: id }),
+  opencode: (id) => ({ type: 'step_start', sessionID: id, part: { type: 'step-start', sessionID: id } }),
   claude: (id) => ({ type: 'system', subtype: 'init', session_id: id }),
 };
 const claudeResult = (text, extra = {}) => ({ type: 'result', subtype: 'success', is_error: false, result: text, permission_denials: [], ...extra });
@@ -27,9 +27,9 @@ async function fixture(t, type, events, extra = '', tail = '') {
   await writeFile(command, `#!/usr/bin/env node
 import { readFileSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
-if (args[0] === '--version') { console.log('1.18.33'); process.exit(0); }
+if (args[0] === '--version') { console.log('opencode v2.0.19'); process.exit(0); }
 ${extra}
-if (args[0] === 'export') process.exit(1);
+if (args[0] === 'session' && args[1] === 'export') process.exit(1);
 writeFileSync(${JSON.stringify(path.join(root, 'args.json'))}, JSON.stringify(args));
 for await (const chunk of process.stdin) {}
 for (const event of ${JSON.stringify(events)}) console.log(JSON.stringify(event));
@@ -158,12 +158,12 @@ test('Codex bills the turn.completed usage of this invocation, also when resumed
 });
 
 test('OpenCode resumed exports bill only new assistant messages', async (t) => {
-  const extra = `if (args[0] === 'export') {
+  const extra = `if (args[0] === 'session' && args[1] === 'export') {
     const counter = new URL('./export-count', import.meta.url);
     let count = 0; try { count = Number(readFileSync(counter, 'utf8')); } catch {}
     writeFileSync(counter, String(count + 1));
-    const message = (id, input) => ({ info: { id, sessionID: 'oc-one', role: 'assistant', providerID: 'test', modelID: 'model', tokens: { input, output: 2, reasoning: 1, cache: { read: 0, write: 0 } } } });
-    console.log(JSON.stringify({ messages: count === 0 ? [message('old', 100)] : [message('old', 100), message('new', 7)] }));
+    const message = (id, input) => ({ id, type: 'assistant', model: { id: 'model', providerID: 'test' }, tokens: { input, output: 2, reasoning: 1, cache: { read: 0, write: 0 } } });
+    console.log(JSON.stringify({ info: { id: 'oc-one' }, messages: count === 0 ? [message('old', 100)] : [message('old', 100), message('new', 7)] }));
     process.exit(0);
   }`;
   const fx = await fixture(t, 'opencode', [ids.opencode('oc-one'), finals.opencode], extra);
@@ -174,17 +174,31 @@ test('OpenCode resumed exports bill only new assistant messages', async (t) => {
 });
 
 test('OpenCode missing export baseline retains unknown usage', async (t) => {
-  const extra = `if (args[0] === 'export') {
+  const extra = `if (args[0] === 'session' && args[1] === 'export') {
     const counter = new URL('./export-count', import.meta.url);
     let count = 0; try { count = Number(readFileSync(counter, 'utf8')); } catch {}
     writeFileSync(counter, String(count + 1));
     if (!count) process.exit(1);
-    console.log(JSON.stringify({ messages: [] })); process.exit(0);
+    console.log(JSON.stringify({ info: { id: 'oc-one' }, messages: [] })); process.exit(0);
   }`;
   const fx = await fixture(t, 'opencode', [ids.opencode('oc-one'), finals.opencode], extra);
   await fx.run({ resumeSessionId: 'oc-one' });
   assert.equal(fx.usage[0].accounting_scope, 'unknown');
   assert.equal(fx.usage[0].input_tokens, undefined);
+});
+
+test('OpenCode falls back to step_finish tokens when the session export is unavailable', async (t) => {
+  const step = (id, tokens) => ({ type: 'step_finish', sessionID: 'oc-one', part: { id, type: 'step-finish', reason: 'tool-calls', cost: 0, tokens } });
+  const fx = await fixture(t, 'opencode', [ids.opencode('oc-one'), step('prt_1', { input: 20, output: 3, reasoning: 2, cache: { read: 5, write: 0 } }), ids.opencode('oc-one'), finals.opencode]);
+  await fx.run();
+  const args = await fx.args();
+  assert.deepEqual(args.slice(0, 3), ['run', '--standalone', '--model']);
+  assert.equal(fx.usage.length, 1);
+  assert.equal(fx.usage[0].source, 'opencode-json-event');
+  assert.equal(fx.usage[0].accounting_scope, 'unknown');
+  assert.equal(fx.usage[0].input_tokens, 25);
+  assert.equal(fx.usage[0].output_tokens, 5);
+  assert.equal(fx.usage[0].complete, false);
 });
 
 test('resumed Codex preserves current invocation usage when canceled', async (t) => {
@@ -211,7 +225,7 @@ test('replaced session identity makes all invocation counters untrusted diagnost
     if (type === 'agy') events.push({ event: 'step_update', step_update: { id: 'one', usage: counters } }, { ...finals.agy, usage: counters });
     else if (type === 'codex') events.push(finals.codex, { type: 'turn.completed', usage: counters });
     else if (type === 'claude') events.push({ ...finals.claude, session_id: 'replacement-session', usage: { input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 4, cache_creation_input_tokens: 1 } });
-    else events.push({ type: 'progress', usage: counters }, finals.opencode);
+    else events.push({ type: 'step_finish', sessionID: 'replacement-session', part: { type: 'step-finish', tokens: { input: 6, output: 1, reasoning: 2, cache: { read: 4, write: 0 } } } }, finals.opencode);
     const fx = await fixture(t, type, events);
     await assert.rejects(fx.run({ resumeSessionId: 'expected-session' }), (error) => error.code === 'session_mismatch');
     assert.ok(fx.usage.length, `expected retained ${type} usage diagnostics`);

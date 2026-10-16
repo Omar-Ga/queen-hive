@@ -110,9 +110,8 @@ console.log(JSON.stringify({ type: 'turn.completed' }));
 `;
   const opencode = `#!/usr/bin/env node
 import { appendFileSync } from 'node:fs';
-if (process.argv[2] === 'models') {
-  console.log('openai/gpt-6-luna');
-  console.log(JSON.stringify({ variants: {}, capabilities: {} }, null, 2));
+if (process.argv[2] === 'api' && process.argv[3] === 'model.list') {
+  console.log(JSON.stringify({ location: { directory: process.cwd() }, data: [{ id: 'gpt-6-luna', modelID: 'gpt-6-luna', providerID: 'openai', name: 'GPT-6 Luna', enabled: true, status: 'active', variants: [] }] }));
   process.exit(0);
 }
 let prompt = '';

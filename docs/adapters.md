@@ -55,7 +55,7 @@ recent session, forks a repair session, or retries a failed resume as fresh work
 
 Codex uses `exec --sandbox danger-full-access resume ... <id> -`; AGY replaces
 `--new-project` with `--conversation <id>`; OpenCode adds `--session <id>` to
-`run`; Claude Code adds `--resume <id>` to `-p`. AGY selects its thinking level through the model ID; Queen never passes
+`run --standalone`; Claude Code adds `--resume <id>` to `-p`. AGY selects its thinking level through the model ID; Queen never passes
 a separate AGY effort override. Legacy AGY effort fields are ignored on load
 and execution. Other adapter flags remain adapter-local.
 

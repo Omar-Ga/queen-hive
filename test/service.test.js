@@ -212,29 +212,28 @@ emit({ type: 'turn.completed' });
 
   const opencode = `#!/usr/bin/env node
 import { appendFileSync } from 'node:fs';
-if(process.env.OPENCODE_PREEXPORT_DELAY && process.argv[2] === '--version') {console.log('1.18.33');process.exit(0);}
-if(process.env.OPENCODE_PREEXPORT_DELAY && process.argv[2] === 'export') {
+if(process.env.OPENCODE_PREEXPORT_DELAY && process.argv[2] === '--version') {console.log('opencode v2.0.19');process.exit(0);}
+if(process.env.OPENCODE_PREEXPORT_DELAY && process.argv[2] === 'session' && process.argv[3] === 'export') {
  const {readFileSync,existsSync}=await import('node:fs');
  const record=process.env.CAPTURE_DIR+'/opencode-first-execution';
  if(existsSync(record) && readFileSync(record,'utf8') !== process.env.QUEEN_EXECUTION_ID) {
   appendFileSync(process.env.CAPTURE_DIR+'/preexport-started','started');
   await new Promise(resolve=>setTimeout(resolve,700));
  }
- console.log(JSON.stringify({messages:[]}));process.exit(0);
+ console.log(JSON.stringify({info:{id:process.argv.at(-1)},messages:[]}));process.exit(0);
 }
-if (process.argv[2] === 'models') {
+// Real 2.0.19 shapes: \`api model.list\` answers { location, data: [{ id, providerID, name, variants: [{ id }] }] }.
+if (process.argv[2] === 'api' && process.argv[3] === 'model.list') {
   appendFileSync(process.env.CAPTURE_DIR + '/model-calls.txt', JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), PWD: process.env.PWD }) + '\\n');
-  if (process.env.OPENCODE_BAD_CATALOG) {
-    console.log('broken/provider');
-    console.log('{ invalid metadata');
-    process.exit(0);
-  }
-  console.log('openai/gpt-6-luna');
-  console.log(JSON.stringify({ variants: { none: {}, low: {}, medium: {} }, capabilities: { reasoning: true } }, null, 2));
-  console.log('openai/gpt-6-luna/reasoning');
-  console.log(JSON.stringify({ variants: {} }, null, 2));
-  console.log('anthropic/claude-4-sonnet');
-  console.log(JSON.stringify({ variants: { high: {}, 'custom/fast': {} } }, null, 2));
+  const model = (providerID, id, variants) => ({ id, modelID: id, providerID, name: providerID + '/' + id, enabled: true, status: 'active', variants });
+  const data = process.env.OPENCODE_BAD_CATALOG
+    ? [{ ...model('broken', 'provider', 'not-a-list'), name: undefined }, { providerID: 'broken' }]
+    : [
+      model('openai', 'gpt-6-luna', [{ id: 'none' }, { id: 'low' }, { id: 'medium' }]),
+      model('openai', 'gpt-6-luna/reasoning', []),
+      model('anthropic', 'claude-4-sonnet', [{ id: 'high' }, { id: 'custom/fast' }]),
+    ];
+  console.log(JSON.stringify({ location: { directory: process.cwd() }, data }));
   process.exit(0);
 }
 let prompt = '';
@@ -244,8 +243,8 @@ appendFileSync(process.env.CAPTURE_DIR + '/executions.jsonl', JSON.stringify(exe
 appendFileSync(process.env.CAPTURE_DIR + '/order.txt', 'opencode\\n');
 if (process.env.OPENCODE_FAIL) process.exit(18);
 if (process.env.OPENCODE_ERROR_EVENT) {
-  console.log(JSON.stringify({ type: 'error', error: { name: 'ProviderError', message: 'Provider rejected request' } }));
-  process.exit(0);
+  console.log(JSON.stringify({ type: 'error', sessionID: 'ses-error', error: { type: 'provider.no-route', message: 'Provider rejected request' } }));
+  process.exit(1);
 }
 const result = {
   status: process.env.OPENCODE_BLOCKED ? 'blocked' : 'completed',
@@ -256,9 +255,9 @@ if(process.env.OPENCODE_PREEXPORT_DELAY) {
  const {existsSync,writeFileSync}=await import('node:fs');
  const record=process.env.CAPTURE_DIR+'/opencode-first-execution';
  if(!existsSync(record)) writeFileSync(record,process.env.QUEEN_EXECUTION_ID);
- console.log(JSON.stringify({type:'session',sessionID:'native-opencode-'+process.env.QUEEN_JOB_ID}));
+ console.log(JSON.stringify({type:'step_start',sessionID:'native-opencode-'+process.env.QUEEN_JOB_ID,part:{type:'step-start'}}));
 }
-console.log(JSON.stringify({ type: 'tool_use', part: { tool: 'read' } }));
+console.log(JSON.stringify({ type: 'tool_use', part: { type: 'tool', tool: 'read', state: { status: 'completed', input: { path: 'README.md' }, output: 'ok', time: { start: 1, end: 2 } } } }));
 console.log(JSON.stringify({ type: 'text', part: { type: 'text', text: process.env.OPENCODE_BAD_JSON ? 'not json' : JSON.stringify(result), time: { end: Date.now() } } }));
 `;
 
@@ -1839,7 +1838,8 @@ test('model catalog lists live AGY and Codex models with hidden entries filtered
   const { response: refreshResp } = await fx.request('/v1/models?type=opencode&refresh=1');
   assert.equal(refreshResp.status, 200);
   const modelCalls = (await readFile(path.join(fx.root, 'capture', 'model-calls.txt'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-  assert.deepEqual(modelCalls.map((call) => call.args), [['models', '--verbose'], ['models', '--verbose']]);
+  const directoryParam = `location[directory]=${path.join(fx.root, 'ordinary-folder')}`;
+  assert.deepEqual(modelCalls.map((call) => call.args), [['api', 'model.list', '--param', directoryParam], ['api', 'model.list', '--param', directoryParam]]);
   assert.ok(modelCalls.every((call) => call.cwd === path.join(fx.root, 'ordinary-folder') && call.PWD === call.cwd));
 });
 
@@ -1854,7 +1854,7 @@ test('OpenCode model discovery failure is isolated from AGY and Codex', async (t
   assert.equal(body.errors.codex, undefined);
 });
 
-test('OpenCode keeps discovered IDs when verbose variant metadata is malformed', async (t) => {
+test('OpenCode keeps discovered IDs when variant metadata is malformed', async (t) => {
   const fx = await fixture(t, { opencodeBadCatalog: true });
   const { body } = await fx.request('/v1/models?type=opencode');
   assert.deepEqual(body.models, [{ id: 'broken/provider', provider: 'broken', label: 'broken/provider', variants: [] }]);
@@ -1899,7 +1899,7 @@ test('OpenCode node persists its provider/model ID and runs in a mixed chain usi
   const execution = executions.find((entry) => entry.cli === 'opencode');
   assert.equal(execution.cwd, path.join(fx.root, 'ordinary-folder'));
   assert.equal(execution.PWD, execution.cwd);
-  assert.deepEqual(execution.args, ['run', '--model', 'openai/gpt-6-luna', '--variant', 'medium', '--format', 'json', '--thinking', '--auto']);
+  assert.deepEqual(execution.args, ['run', '--standalone', '--model', 'openai/gpt-6-luna#medium', '--format', 'json', '--thinking', '--auto']);
   assert.match(execution.prompt, /Follow the order\./);
   assert.match(execution.prompt, /AGY-HANDOFF-PAYLOAD/);
 });
@@ -1939,7 +1939,7 @@ test('OpenCode Auto thinking level omits the variant flag', async (t) => {
   const job = await waitJob(fx.request, accepted.body.job_id);
   assert.equal(job.status, 'succeeded');
   const executions = (await readFile(path.join(fx.root, 'capture', 'executions.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-  assert.deepEqual(executions.find((entry) => entry.cli === 'opencode').args, ['run', '--model', 'openai/gpt-6-luna', '--format', 'json', '--thinking', '--auto']);
+  assert.deepEqual(executions.find((entry) => entry.cli === 'opencode').args, ['run', '--standalone', '--model', 'openai/gpt-6-luna', '--format', 'json', '--thinking', '--auto']);
 });
 
 test('OpenCode manual model IDs must include a provider and model separated by a slash', async (t) => {
@@ -2675,7 +2675,7 @@ console.log(JSON.stringify({ type: 'item.completed', item: { id: 'item_0', type:
 console.log(JSON.stringify({ type: 'turn.completed' }));
 `;
   const opencode = `#!/usr/bin/env node
-if (process.argv[2] === 'models') { console.log('openai/gpt-6-luna'); process.exit(0); }
+if (process.argv[2] === 'api') { console.log(JSON.stringify({ location: { directory: process.cwd() }, data: [{ id: 'gpt-6-luna', providerID: 'openai', name: 'GPT-6 Luna', enabled: true, variants: [] }] })); process.exit(0); }
 console.log(JSON.stringify({ type: 'text', part: { type: 'text', text: JSON.stringify({ status: 'completed', result: 'ok', handoff: 'h' }), time: { end: Date.now() } } }));
 `;
   await Promise.all([
