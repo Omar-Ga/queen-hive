@@ -6,7 +6,7 @@ description: Install, repair or update the Queen app (queenctl, the Queen servic
 # Queen setup
 
 You are setting up Queen for the user: an app that runs teams of worker
-models (Codex, AGY, OpenCode) as workflows, driven by an orchestrator agent
+models (Codex, AGY, OpenCode, Claude Code) as workflows, driven by an orchestrator agent
 (the Queen). This file is self-contained: follow it even if nothing is
 installed yet.
 
@@ -86,8 +86,9 @@ installed and signed in:
 | Codex | `npm install -g @openai/codex` | `codex login` |
 | OpenCode | `npm install -g opencode-ai` | `opencode providers login` (its `opencode/...-free` models need none) |
 | AGY | the Antigravity CLI installer | run `agy` once and sign in |
+| Claude Code | `npm install -g @anthropic-ai/claude-code` | `claude auth login` |
 
-Ask which ones the user wants; installing all three is not required. After a
+Ask which ones the user wants; installing all of them is not required. After a
 sign-in, `queenctl models --refresh` should list models for that CLI. Run
 `queenctl doctor` again until `ok` is true.
 

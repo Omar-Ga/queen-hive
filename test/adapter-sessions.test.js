@@ -3,18 +3,21 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { runAdapterWorker } from '../src/adapters/registry.js';
+import { listAdapterModels, runAdapterWorker } from '../src/adapters/registry.js';
 
 const result = { status: 'completed', result: 'Verified.', handoff: 'Ready.' };
 const ids = {
   codex: (id) => ({ type: 'thread.started', thread_id: id }),
   agy: (id) => ({ event: 'start', conversation_id: id }),
   opencode: (id) => ({ type: 'step-start', sessionID: id }),
+  claude: (id) => ({ type: 'system', subtype: 'init', session_id: id }),
 };
+const claudeResult = (text, extra = {}) => ({ type: 'result', subtype: 'success', is_error: false, result: text, permission_denials: [], ...extra });
 const finals = {
   codex: { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(result) } },
   agy: { event: 'result', result: { result: { status: 'SUCCESS', structured_output: result } } },
   opencode: { type: 'text', part: { type: 'text', text: JSON.stringify(result), time: { end: 1 } } },
+  claude: claudeResult(JSON.stringify(result), { structured_output: result }),
 };
 
 async function fixture(t, type, events, extra = '', tail = '') {
@@ -50,6 +53,7 @@ for (const type of Object.keys(ids)) {
   const proseFinal = type === 'agy'
     ? { event: 'result', result: { result: { status: 'SUCCESS', response: prose } } }
     : type === 'codex' ? { type: 'item.completed', item: { type: 'agent_message', text: prose } }
+    : type === 'claude' ? claudeResult(prose)
     : { type: 'text', part: { type: 'text', text: prose, time: { end: 1 } } };
   test(`${type} uses CLI completion with ordinary final prose and no assistant schema`, async (t) => {
     const fx = await fixture(t, type, [ids[type]('session-one'), proseFinal]);
@@ -64,8 +68,9 @@ for (const type of Object.keys(ids)) {
     const getRecordedResult = () => result;
     const nativeError = type === 'agy'
       ? { event: 'result', result: { result: { status: 'ERROR' } } }
+      : type === 'claude' ? claudeResult('API Error: 529 Overloaded', { is_error: true })
       : { type: 'error', error: 'Provider failed.' };
-    const failed = await fixture(t, type, [ids[type]('session-one'), proseFinal, nativeError]);
+    const failed = await fixture(t, type, [ids[type]('session-one'), type === 'claude' ? nativeError : proseFinal, ...(type === 'claude' ? [] : [nativeError])]);
     await assert.rejects(failed.run({ getRecordedResult }), /ERROR|reported an error/);
     const nonzero = await fixture(t, type, [ids[type]('session-one'), proseFinal], '', 'process.exit(19);');
     await assert.rejects(nonzero.run({ getRecordedResult }), /code 19/);
@@ -80,6 +85,7 @@ for (const type of Object.keys(ids)) {
     const workerFinal = (candidate) => type === 'agy'
       ? { event: 'result', result: { result: { status: 'SUCCESS', structured_output: candidate } } }
       : type === 'codex' ? { type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(candidate) } }
+      : type === 'claude' ? claudeResult(JSON.stringify(candidate))
       : { type: 'text', part: { type: 'text', text: JSON.stringify(candidate), time: { end: 1 } } };
     const blocked = await fixture(t, type, [ids[type]('session-one'), workerFinal({ ...result, status: 'blocked' })]);
     assert.equal((await blocked.run({ getRecordedResult: () => report })).status, 'blocked');
@@ -101,8 +107,9 @@ for (const type of Object.keys(ids)) {
       assert.deepEqual(args.slice(-2), ['session-one', '-']);
       assert.ok(args.includes('--output-schema'));
     } else {
-      assert.equal(args[args.indexOf(type === 'agy' ? '--conversation' : '--session') + 1], 'session-one');
+      assert.equal(args[args.indexOf({ agy: '--conversation', opencode: '--session', claude: '--resume' }[type]) + 1], 'session-one');
     }
+    if (type === 'claude') assert.ok(args.includes('--json-schema'));
     assert.ok(!args.includes('--last') && !args.includes('--continue') && !args.includes('--fork'));
     if (type === 'agy') {
       assert.ok(!args.includes('--new-project'));
@@ -196,6 +203,7 @@ test('replaced session identity makes all invocation counters untrusted diagnost
     const events = [ids[type]('expected-session'), ids[type]('replacement-session')];
     if (type === 'agy') events.push({ event: 'step_update', step_update: { id: 'one', usage: counters } }, { ...finals.agy, usage: counters });
     else if (type === 'codex') events.push({ type: 'turn.completed', usage: counters }, { type: 'token_count', total_token_usage: counters }, finals.codex);
+    else if (type === 'claude') events.push({ ...finals.claude, session_id: 'replacement-session', usage: { input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 4, cache_creation_input_tokens: 1 } });
     else events.push({ type: 'progress', usage: counters }, finals.opencode);
     const fx = await fixture(t, type, events);
     await assert.rejects(fx.run({ resumeSessionId: 'expected-session' }), (error) => error.code === 'session_mismatch');
@@ -203,4 +211,40 @@ test('replaced session identity makes all invocation counters untrusted diagnost
     assert.ok(fx.usage.every((value) => value.accounting_scope === 'unknown' && value.identity_consistent === false && value.trusted === false));
     assert.deepEqual(fx.sessions, [{ sessionId: 'expected-session' }]);
   }
+});
+
+test('Claude Code bills the result usage of this invocation and fails on denied actions', async (t) => {
+  const usage = { input_tokens: 2, cache_creation_input_tokens: 47, cache_read_input_tokens: 34773, output_tokens: 4, output_tokens_details: { thinking_tokens: 1 } };
+  const fx = await fixture(t, 'claude', [ids.claude('claude-one'), { ...finals.claude, session_id: 'claude-one', usage, total_cost_usd: 0.0037 }]);
+  await fx.run({ resumeSessionId: 'claude-one', effort: 'high' });
+  const args = await fx.args();
+  assert.equal(args[args.indexOf('--effort') + 1], 'high');
+  assert.equal(fx.usage.length, 1);
+  assert.equal(fx.usage[0].accounting_scope, 'execution');
+  assert.equal(fx.usage[0].input_tokens, 34822);
+  assert.equal(fx.usage[0].cache_write_tokens, 47);
+  assert.equal(fx.usage[0].reasoning_tokens, 1);
+  assert.equal(fx.usage[0].provider_cost_usd, 0.0037);
+  assert.equal(fx.usage[0].complete, true);
+
+  const auto = await fixture(t, 'claude', [ids.claude('claude-two'), finals.claude]);
+  await auto.run({ effort: '' });
+  assert.ok(!(await auto.args()).includes('--effort'), 'unset effort leaves the choice to Claude Code');
+
+  const denied = await fixture(t, 'claude', [ids.claude('claude-three'), { ...finals.claude, permission_denials: [{ tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: {} }] }]);
+  await assert.rejects(denied.run(), /denied actions: Bash/);
+});
+
+test('Claude Code model listing reports a signed-out CLI', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'queen-claude-auth-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const command = path.join(root, 'claude.mjs');
+  await writeFile(command, `#!/usr/bin/env node
+console.log(JSON.stringify({ loggedIn: process.env.SIGNED_IN === '1', authMethod: 'none' }));
+process.exit(process.env.SIGNED_IN === '1' ? 0 : 1);
+`, { mode: 0o755 });
+  await assert.rejects(listAdapterModels('claude', { command }), /not signed in/);
+  process.env.SIGNED_IN = '1';
+  t.after(() => { delete process.env.SIGNED_IN; });
+  assert.ok((await listAdapterModels('claude', { command })).some((model) => model.id === 'sonnet'));
 });

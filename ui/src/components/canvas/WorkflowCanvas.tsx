@@ -45,6 +45,7 @@ const FALLBACK_ADAPTERS: AdapterMeta[] = [
   { id: 'agy', label: 'AGY', cli: 'agy', defaultModel: 'gemini-3.8-flash-low', modelFormat: 'any', supportsEffort: false, effortLevels: [], defaultEffort: null, supportsVariant: false, modelPicker: 'list+custom' },
   { id: 'codex', label: 'Codex', cli: 'codex', defaultModel: 'gpt-6-luna', modelFormat: 'any', supportsEffort: true, effortLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'medium', supportsVariant: false, modelPicker: 'list+custom' },
   { id: 'opencode', label: 'OpenCode', cli: 'opencode', defaultModel: '', modelFormat: 'provider/model', supportsEffort: false, effortLevels: [], defaultEffort: null, supportsVariant: true, modelPicker: 'provider-search' },
+  { id: 'claude', label: 'Claude Code', cli: 'claude', defaultModel: 'sonnet', modelFormat: 'any', supportsEffort: true, effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: null, supportsVariant: false, modelPicker: 'list+custom' },
 ];
 
 function adapterLabel(adapters: AdapterMeta[], type: string): string {
@@ -378,7 +379,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   interface ModelOption { id: string; label: string; provider?: string; default_effort?: string; efforts?: string[]; variants?: string[] }
   type ModelCatalog = Record<string, ModelOption[]>;
   const FALLBACK_CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
-  const [modelCatalog, setModelCatalog] = useState<ModelCatalog>({ agy: [], codex: [], opencode: [] });
+  const [modelCatalog, setModelCatalog] = useState<ModelCatalog>({ agy: [], codex: [], opencode: [], claude: [] });
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [customModelMode, setCustomModelMode] = useState(false);
@@ -1321,7 +1322,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   }}
                 >
                   {adapterCatalog.map((a) => (
-                    <option key={a.id} value={a.id}>{a.label}{a.id === 'agy' ? ' (Google Antigravity CLI)' : a.id === 'codex' ? ' (OpenAI CLI)' : a.id === 'opencode' ? '' : ` (${a.cli})`}</option>
+                    <option key={a.id} value={a.id}>{a.label}{a.id === 'agy' ? ' (Google Antigravity CLI)' : a.id === 'codex' ? ' (OpenAI CLI)' : a.id === 'opencode' ? '' : a.id === 'claude' ? ' (Anthropic CLI)' : ` (${a.cli})`}</option>
                   ))}
                 </select>
               </div>
@@ -1615,7 +1616,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   }}
                 >
                   {adapterCatalog.map((a) => (
-                    <option key={a.id} value={a.id}>{a.label}{a.id === 'agy' ? ' (Google Antigravity CLI)' : a.id === 'codex' ? ' (OpenAI CLI)' : a.id === 'opencode' ? '' : ` (${a.cli})`}</option>
+                    <option key={a.id} value={a.id}>{a.label}{a.id === 'agy' ? ' (Google Antigravity CLI)' : a.id === 'codex' ? ' (OpenAI CLI)' : a.id === 'opencode' ? '' : a.id === 'claude' ? ' (Anthropic CLI)' : ` (${a.cli})`}</option>
                   ))}
                 </select>
               </div>

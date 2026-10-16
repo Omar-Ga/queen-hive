@@ -2,7 +2,8 @@
 // npm run check:clis: real-CLI contract check. The test suite uses fake CLIs
 // that can drift from the real ones (it once passed while real AGY
 // transcripts were empty), so before a release run this against the real
-// agy, codex and opencode. Costs a few cheap model calls per installed CLI.
+// agy, codex, opencode and claude. Costs a few cheap model calls per
+// installed CLI.
 //
 // For each installed CLI it starts a throwaway service and checks that:
 //   1. a one-worker job on the cheapest model creates a file, reports through
@@ -11,7 +12,8 @@
 // It also warns when a CLI version differs from the one last verified.
 //
 // Models: CHECK_AGY_MODEL, CHECK_CODEX_MODEL (+ CHECK_CODEX_EFFORT),
-// CHECK_OPENCODE_MODEL. CLI paths: the usual QUEEN_*_PATH variables.
+// CHECK_OPENCODE_MODEL, CHECK_CLAUDE_MODEL (+ CHECK_CLAUDE_EFFORT). CLI paths:
+// the usual QUEEN_*_PATH variables.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -23,11 +25,12 @@ import { getAdapterCommand } from '../src/adapters/registry.js';
 import { execCli, findExecutable } from '../src/platform.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERIFIED = { agy: '1.3.5', codex: '0.159.2', opencode: '1.18.33' };
+const VERIFIED = { agy: '1.3.5', codex: '0.159.2', opencode: '1.18.33', claude: '2.1.301' };
 const PLAN = {
   agy: { model: process.env.CHECK_AGY_MODEL || 'gemini-3.8-flash-low' },
   codex: { model: process.env.CHECK_CODEX_MODEL || 'gpt-6-luna', effort: process.env.CHECK_CODEX_EFFORT || 'low' },
   opencode: { model: process.env.CHECK_OPENCODE_MODEL || 'opencode/mimo-v2.6-flash-free' },
+  claude: { model: process.env.CHECK_CLAUDE_MODEL || 'haiku', effort: process.env.CHECK_CLAUDE_EFFORT || 'low' },
 };
 const only = process.argv.slice(2);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

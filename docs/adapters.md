@@ -14,9 +14,9 @@ Export an object with:
 - `validate({ model, effort, variant }, workerName)` — return an error string or `null`. Reject unsupported options with actionable text (naming the worker, the option, and the correct adapter). Do not silently drop.
 - `run({ command, cwd, model, effort, variant, prompt, schemaPath, getRecordedResult, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onSession, resumeSessionId, onSpawn, env })` — spawn with `detached: true`, stream kind-only activity/diagnostics, report usage when reliable, and resolve the normalized worker result `{ status: 'completed'|'blocked', result: non-empty, handoff }`. Keep CLI flags, output parsing, and runtime-specific error text here.
 
-See `src/adapters/agy.js`, `codex.js`, and `opencode.js` for the three reference implementations. AGY normalizes its `SUCCESS`/`structured_output`/`denied_actions` envelope inside its adapter; Codex resolves `model_reasoning_effort`; OpenCode parses `provider/model` IDs and `--variant`.
+See `src/adapters/agy.js`, `codex.js`, `opencode.js`, and `claude.js` for the four reference implementations. AGY normalizes its `SUCCESS`/`structured_output`/`denied_actions` envelope inside its adapter; Codex resolves `model_reasoning_effort`; OpenCode parses `provider/model` IDs and `--variant`; Claude Code reads its `result` event and passes the schema text (not a path) to `--json-schema`.
 
-For workflow executions, `getRecordedResult()` reads validated, execution-bound CLI controls. After native process, protocol, provider, and session checks pass, use `resolveWorkerCompletion` from `completion.js` to select that report over assistant text. Explicit blocked results and contradictory structured loop decisions remain failures; duplicated acceptance with differently worded evidence uses the CLI evidence. Ordinary prose and fenced text need no JSON extraction. Without a CLI control, validate the legacy structured result. With this callback supplied, AGY and Codex omit assistant-output schema flags; transport stream JSON remains required. After-run workers currently omit the callback and retain schema output.
+For workflow executions, `getRecordedResult()` reads validated, execution-bound CLI controls. After native process, protocol, provider, and session checks pass, use `resolveWorkerCompletion` from `completion.js` to select that report over assistant text. Explicit blocked results and contradictory structured loop decisions remain failures; duplicated acceptance with differently worded evidence uses the CLI evidence. Ordinary prose and fenced text need no JSON extraction. Without a CLI control, validate the legacy structured result. With this callback supplied, AGY, Codex and Claude Code omit assistant-output schema flags; transport stream JSON remains required. After-run workers currently omit the callback and retain schema output.
 
 ## Registration
 
@@ -28,7 +28,7 @@ Scheduling, cancellation, process-tree cleanup, snapshots (`jobs/<id>/snapshot/`
 
 ## UI
 
-The canvas fetches `GET /v1/adapters` (fallback: built-in three) to render the adapter picker and show thinking controls only when `supportsEffort`/`supportsVariant` is true. OpenCode's provider search stays a specialized `provider-search` picker; do not build a general form framework. Unsupported combos are rejected server-side on save — surface the message, do not strip.
+The canvas fetches `GET /v1/adapters` (fallback: built-in four) to render the adapter picker and show thinking controls only when `supportsEffort`/`supportsVariant` is true. OpenCode's provider search stays a specialized `provider-search` picker; do not build a general form framework. Unsupported combos are rejected server-side on save — surface the message, do not strip.
 
 ## Compatibility
 
@@ -43,7 +43,7 @@ Stored `type` values, worker manifests (`workers/<id>/manifest.json`), snapshots
 
 ## Native continuation and accounting
 
-All three adapters advertise `supportsResume`. The runner supplies only the same
+All four adapters advertise `supportsResume`. The runner supplies only the same
 worker's native session ID from this job as `resumeSessionId`. `onSession({
 sessionId })` reports native transport identity independently of usage. Every
 observed ID must agree, including on resumed calls; changed IDs throw
@@ -54,14 +54,15 @@ recent session, forks a repair session, or retries a failed resume as fresh work
 
 Codex uses `exec --sandbox danger-full-access resume ... <id> -`; AGY replaces
 `--new-project` with `--conversation <id>`; OpenCode adds `--session <id>` to
-`run`. AGY selects its thinking level through the model ID; Queen never passes
+`run`; Claude Code adds `--resume <id>` to `-p`. AGY selects its thinking level through the model ID; Queen never passes
 a separate AGY effort override. Legacy AGY effort fields are ignored on load
 and execution. Other adapter flags remain adapter-local.
 
 Usage carries `accounting_scope: execution|session|unknown` independently of
 `scope: per-request|cumulative|unknown` (which describes sample aggregation).
 Only execution-qualified usage may contribute to execution billing. Codex
-current-turn reports and AGY verified current-step totals are execution usage;
+current-turn reports, AGY verified current-step totals and the Claude Code
+`result` usage (this invocation only, also when resumed) are execution usage;
 explicit Codex session totals are separate diagnostics. OpenCode exports the
 exact resumed session before execution and excludes those assistant message
 IDs from its post-run export. Missing baseline, message IDs, or a verified

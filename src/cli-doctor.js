@@ -14,11 +14,12 @@ import { commandInvocation, findExecutable, isWindows } from './platform.js';
 
 const run = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SIGN_IN = { agy: 'run `agy` once and sign in', codex: 'run `codex login`', opencode: 'run `opencode providers login` (the opencode/*-free models need no sign-in)' };
+const SIGN_IN = { agy: 'run `agy` once and sign in', codex: 'run `codex login`', opencode: 'run `opencode providers login` (the opencode/*-free models need no sign-in)', claude: 'run `claude auth login`' };
 const INSTALL = {
   agy: 'install the Antigravity CLI (agy)',
   codex: 'npm install -g @openai/codex',
   opencode: 'npm install -g opencode-ai',
+  claude: 'npm install -g @anthropic-ai/claude-code',
 };
 const MIN_NODE = [22, 13];
 
@@ -79,7 +80,7 @@ export async function doctorCommand(args, { baseUrl, dataDir, request }) {
       !found ? `Optional. To use it: ${INSTALL[id]}${isWindows ? ' (then open a new terminal)' : ''}.` : `Sign in: ${SIGN_IN[id]}, then queenctl models --refresh.`,
       false);
   }
-  if (models) add('workers', usable > 0, `${usable} worker CLI(s) ready`, 'Install and sign in to at least one of agy, codex or opencode.');
+  if (models) add('workers', usable > 0, `${usable} worker CLI(s) ready`, 'Install and sign in to at least one of agy, codex, opencode or claude.');
 
   if (live) {
     try {

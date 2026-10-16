@@ -66,10 +66,10 @@ Templates carry no model. The user chooses; when asked for a suggestion:
 - A Reviewer from a different model family than the Coder shares fewer blind
   spots, at the price of a second CLI being installed and signed in.
 - Every worker inside a loop needs an adapter that can resume sessions; all
-  three shipped adapters can.
+  shipped adapters can.
 
 Model syntax on the command line is `<adapter>:<model>[@<level>]`, for example
-`agy:gemini-3.8-flash-medium`, `codex:gpt-6-luna@high` or `opencode:provider/model@high`. The
+`agy:gemini-3.8-flash-medium`, `codex:gpt-6-luna@high`, `claude:sonnet@high` or `opencode:provider/model@high`. The
 level is the adapter's thinking level and may be omitted.
 
 ## What a run costs

@@ -501,8 +501,8 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
                           <span className={`progress-indicator ${nr.status}`} />
                           <span className="node-index">{index + 1}.</span>
                           <strong>{nr.name}</strong>
-                          <span className={`node-pill ${nr.type === 'codex' ? 'codex-pill' : nr.type === 'opencode' ? 'opencode-pill' : 'agy-pill'}`}>
-                            {nr.type === 'codex' ? 'Codex' : nr.type === 'opencode' ? 'OpenCode' : 'AGY'}
+                          <span className={`node-pill ${nr.type === 'codex' ? 'codex-pill' : nr.type === 'opencode' ? 'opencode-pill' : nr.type === 'claude' ? 'claude-pill' : 'agy-pill'}`}>
+                            {nr.type === 'codex' ? 'Codex' : nr.type === 'opencode' ? 'OpenCode' : nr.type === 'claude' ? 'Claude Code' : 'AGY'}
                           </span>
                           <code className="text-xs muted">{nr.model}</code>
                           {nr.type === 'opencode' && <code className="text-xs muted">Thinking: {nr.variant || 'auto'}</code>}

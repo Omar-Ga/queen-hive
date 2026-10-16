@@ -97,7 +97,7 @@ export async function configCommand(command, args, { request, resolveWorkflow, r
   };
 
   // "[worker=]adapter:model[@level]". The level is the adapter's thinking
-  // level: `effort` for AGY and Codex, `variant` for OpenCode.
+  // level: `effort` for Codex and Claude Code, `variant` for OpenCode.
   const parseModel = async (text, { allowWorker = false } = {}) => {
     let worker = null;
     let rest = text;
