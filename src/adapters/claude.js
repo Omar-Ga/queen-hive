@@ -45,6 +45,9 @@ export function claudeMetadata() {
     id: 'claude',
     label: 'Claude Code',
     cli: 'claude',
+    origin: 'Anthropic CLI',
+    install: 'npm install -g @anthropic-ai/claude-code',
+    signIn: 'run `claude auth login`',
     defaultModel: CLAUDE_DEFAULT_MODEL,
     modelFormat: 'any',
     supportsEffort: true,
@@ -260,5 +263,6 @@ export const claudeAdapter = {
   getCommand: getClaudeCommand,
   listModels: listClaudeModels,
   validate: validateClaudeWorker,
+  normalizeEffort: normalizeClaudeEffort,
   run: runClaudeWorker,
 };

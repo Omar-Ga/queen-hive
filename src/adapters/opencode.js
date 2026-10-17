@@ -1,5 +1,4 @@
 import { resolveWorkerCompletion } from './completion.js';
-import { devNull } from 'node:os';
 import { describeStop, killProcessTree, superviseWorker } from '../proc.js';
 import { aggregateUsageSamples } from '../usage.js';
 import { trackSession } from './session.js';
@@ -67,6 +66,9 @@ export function opencodeMetadata() {
     id: 'opencode',
     label: 'OpenCode',
     cli: 'opencode',
+    origin: '',
+    install: 'npm install -g opencode-ai',
+    signIn: 'run `opencode auth login` (the opencode/*-free models need no sign-in)',
     defaultModel: OPENCODE_DEFAULT_MODEL,
     modelFormat: 'provider/model',
     supportsEffort: false,
@@ -86,8 +88,11 @@ export function validateOpenCodeWorker({ model, effort, variant } = {}, workerNa
   if (!blankModel && !/^[^/]+\/.+$/.test(model.trim())) {
     return `Worker '${workerName}' must specify an OpenCode model as provider/model.`;
   }
+  if (!blankModel && model.includes('#')) {
+    return `Worker '${workerName}' names an OpenCode variant inside the model ID; set it as the worker's variant instead.`;
+  }
   if (effort !== undefined && effort !== null && String(effort).trim() !== '') {
-    return `Worker '${workerName}' uses the OpenCode adapter, which does not support a Codex thinking level (effort). Remove effort or switch to the Codex adapter.`;
+    return `Worker '${workerName}' uses the OpenCode adapter, which does not support a separate thinking level (effort); OpenCode uses variant. Remove effort or switch to the Codex or Claude Code adapter.`;
   }
   if (variant !== undefined && typeof variant !== 'string') {
     return `Worker '${workerName}' has an invalid OpenCode variant.`;
@@ -95,49 +100,26 @@ export function validateOpenCodeWorker({ model, effort, variant } = {}, workerNa
   return null;
 }
 
-export function parseOpenCodeModelsOutput(output) {
+// OpenCode 2.x `models` prints bare IDs only, so discovery reads the model list
+// (with variants) through `api model.list`, scoped to the target directory. The
+// first request for a directory the service has not loaded yet returns an empty
+// list while the catalog loads, so an empty answer is retried briefly. A
+// `--standalone` server is always fresh and always answers empty, so discovery
+// uses the background service.
+export function parseOpenCodeModelList(value) {
   const models = [];
   const seen = new Set();
-  const lines = String(output || '').split(/\r?\n/);
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i].trim();
-    const match = line.match(/^([^\s]+\/[^\s]+)(?:\s+\((.*)\))?$/);
-    if (!match) continue;
-    const id = match[1];
-    const slash = id.indexOf('/');
-    if (slash <= 0 || slash === id.length - 1 || seen.has(id)) continue;
-    let variants = [];
-    let depth = 0;
-    let json = '';
-    let inString = false;
-    let escaped = false;
-    for (let j = i + 1; j < lines.length; j += 1) {
-      const candidate = lines[j];
-      if (!json && !candidate.trim()) continue;
-      if (!json && candidate.trim()[0] !== '{') break;
-      json += `${candidate}\n`;
-      for (const char of candidate) {
-        if (inString) {
-          if (escaped) escaped = false;
-          else if (char === '\\') escaped = true;
-          else if (char === '"') inString = false;
-        } else if (char === '"') inString = true;
-        else if (char === '{' || char === '[') depth += 1;
-        else if (char === '}' || char === ']') depth -= 1;
-      }
-      if (depth === 0) {
-        try {
-          const metadata = JSON.parse(json);
-          if (metadata?.variants && typeof metadata.variants === 'object' && !Array.isArray(metadata.variants)) {
-            variants = Object.keys(metadata.variants);
-          }
-        } catch {}
-        i = j;
-        break;
-      }
-    }
+  for (const entry of Array.isArray(value?.data) ? value.data : []) {
+    if (!entry || entry.enabled === false) continue;
+    const provider = entry.providerID;
+    const modelId = entry.id;
+    if (typeof provider !== 'string' || !provider || typeof modelId !== 'string' || !modelId) continue;
+    const id = `${provider}/${modelId}`;
+    if (seen.has(id)) continue;
     seen.add(id);
-    models.push({ id, provider: id.slice(0, slash), label: match[2] || id, variants });
+    const variants = Array.isArray(entry.variants)
+      ? entry.variants.map((variant) => variant?.id).filter((variant) => typeof variant === 'string' && variant) : [];
+    models.push({ id, provider, label: typeof entry.name === 'string' && entry.name ? entry.name : id, variants });
   }
   return models;
 }
@@ -145,36 +127,61 @@ export function parseOpenCodeModelsOutput(output) {
 export async function listOpenCodeModels({ command, cwd, env, timeoutMs, maxBuffer } = {}) {
   const cmd = command || getOpenCodeCommand();
   const root = cwd || process.cwd();
+  const deadline = Date.now() + (timeoutMs ?? 15_000);
   const options = {
     cwd: root,
     env: { ...(env || process.env), PWD: root },
-    timeout: timeoutMs ?? 15_000,
     maxBuffer: maxBuffer ?? 20 * 1024 * 1024,
   };
-  let stdout;
-  try {
-    ({ stdout } = await execCli(cmd, ['models', '--verbose'], options));
-  } catch (error) {
-    if (!/no such column:\s*project_id\b/i.test(`${error.stderr || ''}\n${error.stdout || ''}\n${error.message || ''}`)) throw error;
-    // OpenCode 1.18.x may migrate a Git project through a removed workspace column.
-    // Model discovery needs its configuration, not Git identity. Retain cwd and
-    // provider configuration while preventing that migration on this retry only.
-    ({ stdout } = await execCli(cmd, ['models', '--verbose'], {
-      ...options,
-      env: { ...options.env, GIT_DIR: devNull },
-    }));
+  for (let attempt = 0; ; attempt += 1) {
+    const { stdout } = await execCli(cmd, ['api', 'model.list', '--param', `location[directory]=${root}`], {
+      ...options, timeout: Math.max(1_000, deadline - Date.now()),
+    });
+    let parsed;
+    try { parsed = JSON.parse(stdout); } catch { throw new Error('OpenCode model listing was not valid JSON.'); }
+    const models = parseOpenCodeModelList(parsed);
+    if (models.length) return models;
+    if (attempt >= 5 || Date.now() + 1_000 >= deadline) throw new Error('OpenCode reported no provider/model IDs.');
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
   }
-  const models = parseOpenCodeModelsOutput(stdout);
-  if (models.length === 0) throw new Error('OpenCode reported no provider/model IDs.');
-  return models;
+}
+
+// OpenCode 2.x token counts: `input` excludes cache reads/writes and `output`
+// excludes reasoning (2.0.19 prices `output + reasoning` at the output rate),
+// so billable totals are reconstructed here.
+function openCodeTokens(tokens) {
+  if (!tokens || typeof tokens !== 'object') return null;
+  const cacheRead = tokens.cache?.read;
+  const cacheWrite = tokens.cache?.write;
+  const reasoning = tokens.reasoning;
+  const inclusiveInput = Number.isSafeInteger(tokens.input) && Number.isSafeInteger(cacheRead) && Number.isSafeInteger(cacheWrite)
+    ? tokens.input + cacheRead + cacheWrite : undefined;
+  const inclusiveOutput = Number.isSafeInteger(tokens.output) && Number.isSafeInteger(reasoning)
+    ? tokens.output + reasoning : undefined;
+  return {
+    ...(Number.isSafeInteger(inclusiveInput) ? { input_tokens: inclusiveInput } : {}),
+    ...(Number.isSafeInteger(inclusiveOutput) ? { output_tokens: inclusiveOutput } : {}),
+    ...(Number.isSafeInteger(cacheRead) ? { cache_read_tokens: cacheRead, cached_input_tokens: cacheRead } : {}),
+    ...(Number.isSafeInteger(cacheWrite) ? { cache_write_tokens: cacheWrite } : {}),
+    ...(Number.isSafeInteger(reasoning) ? { reasoning_tokens: reasoning } : {}),
+    complete: Number.isSafeInteger(inclusiveInput) && Number.isSafeInteger(inclusiveOutput),
+  };
+}
+
+const VERIFIED_EXPORT_VERSION = /(?:^|\s)v?2\.0\.19(?:\+[^\s]+)?(?:$|\s)/;
+
+// Assistant messages of a 2.x `session export`: { info: { id, ... }, messages:
+// [{ id, type: 'user'|'assistant'|'idle'|..., tokens, cost, model: { id, providerID } }] }.
+function exportedAssistantMessages(value, sessionId) {
+  const messages = value?.messages;
+  if (!Array.isArray(messages)) return null;
+  if (sessionId && typeof value?.info?.id === 'string' && value.info.id !== sessionId) return null;
+  return messages.filter((message) => message?.type === 'assistant');
 }
 
 export function parseOpenCodeUsageExport(value, { model, sessionId, version, excludeMessageIds, accountingScope } = {}) {
   // The export itself has no version field, so the caller passes the exact executable's --version.
-  // Verified against OpenCode 1.18.33's exported-token normalization and pricing:
-  // https://github.com/anomalyco/opencode/blob/v1.18.33/packages/opencode/src/session/session.ts#L321-L380
-  // Exported input/output exclude cache and reasoning respectively; reconstruct billable totals.
-  const knownVersion = typeof version === 'string' && /(?:^|\s)1\.18\.33(?:\+[^\s]+)?(?:$|\s)/.test(version.trim());
+  const knownVersion = typeof version === 'string' && VERIFIED_EXPORT_VERSION.test(version.trim());
   const provider = typeof model === 'string' && model.includes('/') ? model.slice(0, model.indexOf('/')) : undefined;
   if (!knownVersion) {
     return {
@@ -186,48 +193,23 @@ export function parseOpenCodeUsageExport(value, { model, sessionId, version, exc
     };
   }
   if (accountingScope === 'execution' && excludeMessageIds === null) return { accounting_scope: 'unknown', scope: 'unknown', source: 'opencode-export-baseline-unavailable', trusted: false, complete: false };
-  const messages = Array.isArray(value) ? value : value?.messages;
-  if (!Array.isArray(messages)) return null;
+  const messages = exportedAssistantMessages(value, sessionId);
+  if (!messages) return null;
   const samples = [];
   for (const message of messages) {
-    const info = message?.info || message?.message?.info || {};
-    const messageId = info.id || message.id;
-    if (info.role === 'assistant' && excludeMessageIds && (typeof messageId !== 'string' || !messageId)) return { accounting_scope: 'unknown', scope: 'unknown', source: 'opencode-export-message-id-unavailable', trusted: false, complete: false };
+    const messageId = message.id;
+    if (excludeMessageIds && (typeof messageId !== 'string' || !messageId)) return { accounting_scope: 'unknown', scope: 'unknown', source: 'opencode-export-message-id-unavailable', trusted: false, complete: false };
     if (excludeMessageIds?.has(messageId)) continue;
-    const tokens = info.tokens || message?.tokens;
-    const recordSession = info.sessionID || message?.sessionID;
-    if (sessionId && recordSession && recordSession !== sessionId) continue;
-    if (!tokens || (info.role && info.role !== 'assistant')) continue;
-    const recordProvider = info.providerID || info.provider;
-    const rawModel = info.modelID || info.model || model;
-    const recordModel = typeof rawModel === 'string' && !rawModel.includes('/') && typeof recordProvider === 'string'
-      ? `${recordProvider}/${rawModel}`
-      : rawModel;
-    const cacheRead = tokens.cache?.read;
-    const cacheWrite = tokens.cache?.write;
-    const reasoning = tokens.reasoning;
-    const inclusiveInput = Number.isSafeInteger(tokens.input) && Number.isSafeInteger(cacheRead) && Number.isSafeInteger(cacheWrite)
-      ? tokens.input + cacheRead + cacheWrite : undefined;
-    const inclusiveOutput = Number.isSafeInteger(tokens.output) && Number.isSafeInteger(reasoning)
-      ? tokens.output + reasoning : undefined;
-    const value = {
-        ...(Number.isSafeInteger(inclusiveInput) ? { input_tokens: inclusiveInput } : {}),
-        ...(Number.isSafeInteger(inclusiveOutput) ? { output_tokens: inclusiveOutput } : {}),
-        ...(Number.isSafeInteger(cacheRead) ? { cache_read_tokens: cacheRead, cached_input_tokens: cacheRead } : {}),
-        ...(Number.isSafeInteger(cacheWrite) ? { cache_write_tokens: cacheWrite } : {}),
-        ...(Number.isSafeInteger(reasoning) ? { reasoning_tokens: reasoning } : {}),
-        cost: info.cost ?? message.cost,
-        model: recordModel,
-        provider: recordProvider,
-        session_id: recordSession || sessionId,
-        complete: Number.isSafeInteger(inclusiveInput) && Number.isSafeInteger(inclusiveOutput)
-          && Number.isSafeInteger(cacheRead) && Number.isSafeInteger(cacheWrite),
-      };
+    const counts = openCodeTokens(message.tokens);
+    if (!counts) continue;
+    const recordProvider = message.model?.providerID;
+    const recordModel = typeof message.model?.id === 'string' && typeof recordProvider === 'string'
+      ? `${recordProvider}/${message.model.id}` : model;
     samples.push({
-      value,
+      value: { ...counts, cost: message.cost, model: recordModel, provider: recordProvider, session_id: sessionId },
       scope: 'per-request',
       source: 'opencode-session-export',
-      sampleId: info.id || message.id,
+      sampleId: messageId,
       metadata: { costCurrency: 'USD' },
     });
   }
@@ -238,9 +220,11 @@ export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, t
   return new Promise((resolve, reject) => {
     let child;
     try {
-      const args = ['run', '--model', model];
+      // --standalone runs a private server owned by this process tree, so a job
+      // never depends on (or disturbs) the background service the desktop app uses.
+      // 2.x takes the variant in the model ID: provider/model#variant.
+      const args = ['run', '--standalone', '--model', variant ? `${model}#${variant}` : model];
       if (resumeSessionId) args.push('--session', resumeSessionId);
-      if (variant) args.push('--variant', variant);
       args.push('--format', 'json', '--thinking', '--auto');
       child = spawnCli(command, args, {
         cwd, env: { ...(env || process.env), PWD: cwd }, shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
@@ -278,11 +262,11 @@ export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, t
       catch { protocolError = 'OpenCode emitted malformed JSON event output.'; killProcessTree(child, 'SIGTERM'); return; }
       session.observe(event.sessionID, event.session_id, event.part?.sessionID);
       if (event.type === 'error') {
-        // Real errors nest the text: { name, data: { message, ref } }.
+        // Real 2.x errors: { type: 'provider.no-route', message: 'Model unavailable: ...' }.
         const error = event.error;
         streamError = typeof error === 'string' ? error
-          : error?.data?.message ? `${error.data.message}${error.name ? ` (${error.name}${error.data.ref ? ` ${error.data.ref}` : ''})` : ''}`
-            : error?.message || JSON.stringify(error || event);
+          : typeof error?.message === 'string' && error.message ? error.message
+            : JSON.stringify(error || event);
         onTranscript?.({ kind: 'error', role: 'status', content: streamError });
         return;
       }
@@ -292,15 +276,21 @@ export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, t
         onActivity?.({ kind: 'step' });
         return;
       }
-      if (event.usage && typeof event.usage === 'object') eventUsage.push({ value: event.usage, scope: event.usage.scope || 'unknown', source: 'opencode-json-event', sampleId: event.id || event.part?.id });
-      if (event.type === 'tool_use' || event.type?.startsWith('step-')) {
+      // step_finish carries the step's tokens, but the last step of a run emits
+      // none, so these are only a fallback when the session export is unavailable.
+      if (event.type === 'step_finish') {
+        const counts = openCodeTokens(event.part?.tokens);
+        if (counts) eventUsage.push({ value: { ...counts, complete: false, cost: event.part.cost }, scope: 'per-request', source: 'opencode-json-event', sampleId: event.part?.id });
+        return;
+      }
+      if (event.type === 'tool_use') {
         const tool = typeof event.part?.tool === 'string' ? event.part.tool : undefined;
         const state = event.part?.state || {};
         const args = state.input || event.part?.input;
         const output = state.output || event.part?.output;
         const toolText = typeof output === 'string' ? output : typeof event.part?.text === 'string' ? event.part.text : '';
         const details = [args ? `Arguments:\n${typeof args === 'string' ? args : JSON.stringify(args)}` : '', toolText ? `Output:\n${toolText}` : '', state.status ? `Status: ${state.status}` : ''].filter(Boolean).join('\n\n') || JSON.stringify(event.part || {});
-        const start = event.part?.time?.start, end = event.part?.time?.end;
+        const start = state.time?.start ?? event.part?.time?.start, end = state.time?.end ?? event.part?.time?.end;
         const duration = Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, end - start) : undefined;
         onTranscript?.({ kind: 'tool', role: 'tool', tool: tool || 'Tool', content: details, collapsed: true, duration_ms: duration });
         onActivity?.({ kind: 'tool', tool });
@@ -326,7 +316,7 @@ export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, t
       let exportedUsage = null;
       if (session.id && !session.error) {
         try {
-          const stdout = await captureOpenCodeCommand(command, ['export', session.id], {
+          const stdout = await captureOpenCodeCommand(command, ['session', 'export', '--standalone', session.id], {
             cwd, env, timeoutMs: 15_000, maxBuffer: 20 * 1024 * 1024,
           });
           let version = '';
@@ -334,9 +324,7 @@ export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, t
             version = (await captureOpenCodeCommand(command, ['--version'], {
               cwd, env, timeoutMs: 5_000, maxBuffer: 1024 * 1024,
             })).trim();
-          } catch {
-            version = JSON.parse(stdout)?.info?.version || '';
-          }
+          } catch { /* An unknown version leaves usage unverified. */ }
           exportedUsage = parseOpenCodeUsageExport(JSON.parse(stdout), { model, sessionId: session.id, version, excludeMessageIds, accountingScope: 'execution' });
         } catch { /* Export failure leaves usage unknown; never consult global statistics. */ }
       }
@@ -376,16 +364,13 @@ export async function runOpenCodeWorker(ctx) {
   let excludeMessageIds = new Set();
   if (ctx.resumeSessionId) {
     try {
-      const exported = JSON.parse(await captureOpenCodeCommand(ctx.command, ['export', ctx.resumeSessionId], {
+      const exported = JSON.parse(await captureOpenCodeCommand(ctx.command, ['session', 'export', '--standalone', ctx.resumeSessionId], {
         cwd: ctx.cwd, env: ctx.env, timeoutMs: 15_000, maxBuffer: 20 * 1024 * 1024,
       }));
-      const messages = Array.isArray(exported) ? exported : exported.messages;
-      if (!Array.isArray(messages)) throw new Error('Missing session messages.');
+      const messages = exportedAssistantMessages(exported, ctx.resumeSessionId);
+      if (!messages) throw new Error('Missing session messages.');
       for (const message of messages) {
-        const info = message?.info || message?.message?.info || {};
-        if (info.role !== 'assistant') continue;
-        if (info.sessionID && info.sessionID !== ctx.resumeSessionId) continue;
-        const id = info.id || message.id;
+        const id = message.id;
         if (typeof id !== 'string' || !id) throw new Error('Missing message identity.');
         excludeMessageIds.add(id);
       }

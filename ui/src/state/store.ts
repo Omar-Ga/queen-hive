@@ -11,6 +11,10 @@ export interface AdapterMeta {
   id: string;
   label: string;
   cli: string;
+  // Who makes the CLI, shown in pickers; empty shows nothing.
+  origin?: string;
+  install?: string;
+  signIn?: string;
   defaultModel: string;
   modelFormat: 'any' | 'provider/model';
   supportsEffort: boolean;

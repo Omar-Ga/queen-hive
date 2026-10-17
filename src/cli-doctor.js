@@ -7,20 +7,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { getAdapterCommand, listAdapterIds } from './adapters/registry.js';
+import { getAdapterCommand, listAdapterMetadata } from './adapters/registry.js';
 import { AGENT_SKILL_DIRS } from './cli-install.js';
 import { activePersonalityId } from './personality.js';
 import { commandInvocation, findExecutable, isWindows } from './platform.js';
 
 const run = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SIGN_IN = { agy: 'run `agy` once and sign in', codex: 'run `codex login`', opencode: 'run `opencode providers login` (the opencode/*-free models need no sign-in)', claude: 'run `claude auth login`' };
-const INSTALL = {
-  agy: 'install the Antigravity CLI (agy)',
-  codex: 'npm install -g @openai/codex',
-  opencode: 'npm install -g opencode-ai',
-  claude: 'npm install -g @anthropic-ai/claude-code',
-};
 const MIN_NODE = [22, 13];
 
 async function version(command) {
@@ -67,7 +60,8 @@ export async function doctorCommand(args, { baseUrl, dataDir, request }) {
   let models = null;
   if (live) { try { models = await request('/v1/models'); } catch {} }
   let usable = 0;
-  for (const id of listAdapterIds()) {
+  const adapters = listAdapterMetadata();
+  for (const { id, install, signIn } of adapters) {
     const command = getAdapterCommand(id);
     const found = findExecutable(command);
     const installed = found ? await version(command) : null;
@@ -77,10 +71,10 @@ export async function doctorCommand(args, { baseUrl, dataDir, request }) {
     if (found && listed) usable += 1;
     add(`cli:${id}`, ready,
       !found ? 'not installed' : `${installed || found}${listed === null ? '' : listed ? `, ${listed} models available` : `, no models listed${error ? `: ${error.split('\n')[0]}` : ''}`}`,
-      !found ? `Optional. To use it: ${INSTALL[id]}${isWindows ? ' (then open a new terminal)' : ''}.` : `Sign in: ${SIGN_IN[id]}, then queenctl models --refresh.`,
+      !found ? `Optional. To use it: ${install}${isWindows ? ' (then open a new terminal)' : ''}.` : `Sign in: ${signIn}, then queenctl models --refresh.`,
       false);
   }
-  if (models) add('workers', usable > 0, `${usable} worker CLI(s) ready`, 'Install and sign in to at least one of agy, codex, opencode or claude.');
+  if (models) add('workers', usable > 0, `${usable} worker CLI(s) ready`, `Install and sign in to at least one of ${adapters.map((adapter) => adapter.cli).join(', ')}.`);
 
   if (live) {
     try {

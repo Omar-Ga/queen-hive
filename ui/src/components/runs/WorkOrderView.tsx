@@ -5,6 +5,7 @@ import { selectVisibleEvents } from '../../state/eventVisibility';
 import { workflowLabel } from '../../state/workflowTabs';
 import { ResizablePanel, Tabs, useLayout, useWorkspacePanels } from '../layout/Workspace';
 import { RunTranscript } from './RunTranscript';
+import { findAdapter, useAdapters } from '../../state/adapters';
 
 interface WorkOrderViewProps {
   jobs: Job[];
@@ -63,6 +64,7 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
   onSelectJob,
   onRefresh,
 }) => {
+  const adapters = useAdapters();
   const { preferences, update: updatePanel } = useLayout();
   const { ref: layoutRef, sizing } = useWorkspacePanels(['runs']);
   const [tab, setTab] = useState('overview');
@@ -501,11 +503,11 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
                           <span className={`progress-indicator ${nr.status}`} />
                           <span className="node-index">{index + 1}.</span>
                           <strong>{nr.name}</strong>
-                          <span className={`node-pill ${nr.type === 'codex' ? 'codex-pill' : nr.type === 'opencode' ? 'opencode-pill' : nr.type === 'claude' ? 'claude-pill' : 'agy-pill'}`}>
-                            {nr.type === 'codex' ? 'Codex' : nr.type === 'opencode' ? 'OpenCode' : nr.type === 'claude' ? 'Claude Code' : 'AGY'}
+                          <span className={`node-pill ${nr.type}-pill`}>
+                            {findAdapter(adapters, nr.type)?.label || nr.type}
                           </span>
                           <code className="text-xs muted">{nr.model}</code>
-                          {nr.type === 'opencode' && <code className="text-xs muted">Thinking: {nr.variant || 'auto'}</code>}
+                          {(nr.effort || nr.variant) && <code className="text-xs muted">Thinking: {nr.effort || nr.variant}</code>}
                         </div>
                         <span className="node-status-tag">{nr.status}</span>
                       </div>

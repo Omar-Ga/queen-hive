@@ -18,6 +18,7 @@ import {
 } from '@xyflow/react';
 import { FiAlertCircle, FiChevronDown, FiMoreHorizontal, FiSidebar, FiCheck, FiCopy, FiClock, FiCpu, FiEdit2, FiFileText, FiFolder, FiPlus, FiSave, FiStar, FiTrash2, FiX } from 'react-icons/fi';
 import { WorkerNode } from './WorkerNode';
+import { FALLBACK_ADAPTERS, adapterLabel, adapterOptionLabel, useAdapters } from '../../state/adapters';
 import { LibraryDialog, type CatalogWorker, type CatalogWorkflowDraft } from './LibraryDialog';
 import { ExpandableTextarea, InspectorFields, ModalBackdrop, ResizablePanel, Tabs, useLayout, useWorkspacePanels } from '../layout/Workspace';
 import type { AdapterMeta, AfterRunWorkerConfig, Job, WarehouseSkill, WorkflowEdge, WorkerNodeConfig, WorkerNodeData, WorkflowDef } from '../../state/store';
@@ -39,18 +40,6 @@ const RepairLoopEdge = ({ id, sourceX, sourceY, targetX, targetY, data }: EdgePr
 const edgeTypes = { repairLoop: RepairLoopEdge };
 const persistentEdges = (edges: Edge[]): WorkflowEdge[] => edges.map(toDraftEdge);
 
-
-// Fallback when /v1/adapters is unreachable: mirrors the server registry.
-const FALLBACK_ADAPTERS: AdapterMeta[] = [
-  { id: 'agy', label: 'AGY', cli: 'agy', defaultModel: 'gemini-3.8-flash-low', modelFormat: 'any', supportsEffort: false, effortLevels: [], defaultEffort: null, supportsVariant: false, modelPicker: 'list+custom' },
-  { id: 'codex', label: 'Codex', cli: 'codex', defaultModel: 'gpt-6-luna', modelFormat: 'any', supportsEffort: true, effortLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'medium', supportsVariant: false, modelPicker: 'list+custom' },
-  { id: 'opencode', label: 'OpenCode', cli: 'opencode', defaultModel: '', modelFormat: 'provider/model', supportsEffort: false, effortLevels: [], defaultEffort: null, supportsVariant: true, modelPicker: 'provider-search' },
-  { id: 'claude', label: 'Claude Code', cli: 'claude', defaultModel: 'sonnet', modelFormat: 'any', supportsEffort: true, effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: null, supportsVariant: false, modelPicker: 'list+custom' },
-];
-
-function adapterLabel(adapters: AdapterMeta[], type: string): string {
-  return adapters.find((a) => a.id === type)?.label || type;
-}
 
 interface WorkflowCanvasProps {
   workflow: WorkflowDef | null;
@@ -94,7 +83,7 @@ function validateChain(currentNodes: Node<WorkerNodeData>[], currentEdges: Edge[
     const meta = adapters.find((a) => a.id === node.data.type);
     if (!meta) return `Worker '${node.data.name}' has invalid CLI type '${node.data.type}'. Must be ${adapters.map((a) => a.id).join(', ')}.`;
     if (node.data.model?.trim() && meta.modelFormat === 'provider/model' && !/^[^/]+\/.+$/.test(node.data.model.trim())) return `Worker '${node.data.name}' must use an OpenCode model ID in provider/model format.`;
-    if (node.data.effort?.trim() && !meta.supportsEffort) return `Worker '${node.data.name}' uses the ${meta.label} adapter, which does not support a thinking level (effort). Remove effort or switch to the Codex adapter.`;
+    if (node.data.effort?.trim() && !meta.supportsEffort) return `Worker '${node.data.name}' uses the ${meta.label} adapter, which does not support a thinking level (effort). Remove effort or switch to an adapter that has one.`;
     if (node.data.variant?.trim() && !meta.supportsVariant) return `Worker '${node.data.name}' uses the ${meta.label} adapter, which does not support an OpenCode variant. Remove variant or switch to the OpenCode adapter.`;
     if (!node.data.instructions?.trim()) return `Worker '${node.data.name}' must have instructions.`;
   }
@@ -378,7 +367,6 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
 
   interface ModelOption { id: string; label: string; provider?: string; default_effort?: string; efforts?: string[]; variants?: string[] }
   type ModelCatalog = Record<string, ModelOption[]>;
-  const FALLBACK_CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog>({ agy: [], codex: [], opencode: [], claude: [] });
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
@@ -386,20 +374,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   const [opencodeProvider, setOpencodeProvider] = useState('');
   const [opencodeSearch, setOpencodeSearch] = useState('');
   const [opencodeCustomVariant, setOpencodeCustomVariant] = useState(false);
-  const [adapterCatalog, setAdapterCatalog] = useState<AdapterMeta[]>(FALLBACK_ADAPTERS);
-
-  const fetchAdapters = useCallback(async () => {
-    try {
-      const res = await fetch('/v1/adapters');
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.adapters) && data.adapters.length > 0) setAdapterCatalog(data.adapters);
-    } catch {}
-  }, []);
-
-  useEffect(() => {
-    void fetchAdapters();
-  }, [fetchAdapters]);
+  const adapterCatalog = useAdapters();
 
   const fetchModels = useCallback(async (refresh = false) => {
     setModelsLoading(true);
@@ -614,7 +589,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
       const afterMeta = adapterCatalog.find((a) => a.id === w.type);
       if (!afterMeta) return `After-run worker '${w.name}' has invalid CLI type '${w.type}'. Must be ${adapterCatalog.map((a) => a.id).join(', ')}.`;
       if (w.model?.trim() && afterMeta.modelFormat === 'provider/model' && !/^[^/]+\/.+$/.test(w.model.trim())) return `After-run worker '${w.name}' must use an OpenCode model ID in provider/model format.`;
-      if (w.effort?.trim() && !afterMeta.supportsEffort) return `After-run worker '${w.name}' uses the ${afterMeta.label} adapter, which does not support a thinking level (effort). Remove effort or switch to the Codex adapter.`;
+      if (w.effort?.trim() && !afterMeta.supportsEffort) return `After-run worker '${w.name}' uses the ${afterMeta.label} adapter, which does not support a thinking level (effort). Remove effort or switch to an adapter that has one.`;
       if (w.variant?.trim() && !afterMeta.supportsVariant) return `After-run worker '${w.name}' uses the ${afterMeta.label} adapter, which does not support an OpenCode variant. Remove variant or switch to the OpenCode adapter.`;
       if (!w.instructions?.trim()) return `After-run worker '${w.name}' must have instructions.`;
       if (!Number.isInteger(w.interval) || w.interval < 1 || w.interval > 1000000) return `After-run worker '${w.name}' interval must be a positive integer 1-1000000.`;
@@ -1322,7 +1297,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   }}
                 >
                   {adapterCatalog.map((a) => (
-                    <option key={a.id} value={a.id}>{a.label}{a.id === 'agy' ? ' (Google Antigravity CLI)' : a.id === 'codex' ? ' (OpenAI CLI)' : a.id === 'opencode' ? '' : a.id === 'claude' ? ' (Anthropic CLI)' : ` (${a.cli})`}</option>
+                    <option key={a.id} value={a.id}>{adapterOptionLabel(a)}</option>
                   ))}
                 </select>
               </div>
@@ -1363,7 +1338,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   {(() => {
                     const selectedMeta = adapterCatalog.find((a) => a.id === selectedAfterRun.type) || FALLBACK_ADAPTERS.find((a) => a.id === selectedAfterRun.type);
                     const entry = (modelCatalog[selectedAfterRun.type] || []).find((o) => o.id === selectedAfterRun.model);
-                    const levels = entry?.efforts && entry.efforts.length > 0 ? entry.efforts : (selectedMeta?.effortLevels?.length ? selectedMeta.effortLevels : FALLBACK_CODEX_EFFORTS);
+                    const levels = entry?.efforts && entry.efforts.length > 0 ? entry.efforts : selectedMeta?.effortLevels || [];
                     const defaultLevel = entry?.default_effort || selectedMeta?.defaultEffort || null;
                     return (
                       <select
@@ -1616,7 +1591,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   }}
                 >
                   {adapterCatalog.map((a) => (
-                    <option key={a.id} value={a.id}>{a.label}{a.id === 'agy' ? ' (Google Antigravity CLI)' : a.id === 'codex' ? ' (OpenAI CLI)' : a.id === 'opencode' ? '' : a.id === 'claude' ? ' (Anthropic CLI)' : ` (${a.cli})`}</option>
+                    <option key={a.id} value={a.id}>{adapterOptionLabel(a)}</option>
                   ))}
                 </select>
               </div>
@@ -1789,7 +1764,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   {(() => {
                     const selectedMeta = adapterCatalog.find((a) => a.id === selectedNode.data.type) || FALLBACK_ADAPTERS.find((a) => a.id === selectedNode.data.type);
                     const entry = (modelCatalog[selectedNode.data.type] || []).find((o) => o.id === selectedNode.data.model);
-                    const levels = entry?.efforts && entry.efforts.length > 0 ? entry.efforts : (selectedMeta?.effortLevels?.length ? selectedMeta.effortLevels : FALLBACK_CODEX_EFFORTS);
+                    const levels = entry?.efforts && entry.efforts.length > 0 ? entry.efforts : selectedMeta?.effortLevels || [];
                     const defaultLevel = entry?.default_effort || selectedMeta?.defaultEffort || null;
                     return (
                       <select

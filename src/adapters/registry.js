@@ -7,12 +7,12 @@
 // No dynamic plugin loading: registration is explicit and in-repository.
 
 import { agyAdapter, AGY_DEFAULT_MODEL } from './agy.js';
-import { codexAdapter, CODEX_DEFAULT_EFFORT, CODEX_DEFAULT_MODEL, CODEX_EFFORTS, normalizeEffort, resolveCodexEffort } from './codex.js';
-import { opencodeAdapter, OPENCODE_DEFAULT_MODEL } from './opencode.js';
-import { claudeAdapter, CLAUDE_DEFAULT_MODEL } from './claude.js';
+import { codexAdapter, CODEX_DEFAULT_MODEL } from './codex.js';
+import { opencodeAdapter } from './opencode.js';
+import { claudeAdapter } from './claude.js';
 
-export { AGY_DEFAULT_MODEL, CODEX_DEFAULT_MODEL, CODEX_DEFAULT_EFFORT, CODEX_EFFORTS, OPENCODE_DEFAULT_MODEL, CLAUDE_DEFAULT_MODEL };
-export { normalizeEffort, resolveCodexEffort };
+// Defaults of the two legacy discovery/coder workers.
+export { AGY_DEFAULT_MODEL, CODEX_DEFAULT_MODEL };
 
 const ADAPTERS = {
   agy: agyAdapter,
@@ -42,6 +42,12 @@ export function getDefaultModel(type) {
   const adapter = getAdapter(type);
   if (!adapter) return '';
   return adapter.metadata().defaultModel || '';
+}
+
+// A stored thinking level in the adapter's own terms: '' when the adapter has
+// no separate level or the value is not one of its levels.
+export function normalizeWorkerEffort(type, value) {
+  return getAdapter(type)?.normalizeEffort?.(value) || '';
 }
 
 // Shared worker-option validation. Returns an error string or null.

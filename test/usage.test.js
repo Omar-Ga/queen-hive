@@ -65,12 +65,15 @@ test('Gemini thinking is billed once with output and retained as a subset', () =
   assert.equal(usage.cache_write_tokens, undefined);
 });
 
+// Real OpenCode 2.0.19 `session export` shape.
+const ocMessage = (id, tokens, extra = {}) => ({ id, type: 'assistant', agent: 'build', model: { id: 'spark', providerID: 'muse', variant: 'low' }, cost: 0, tokens, ...extra });
+
 test('OpenCode reconstructs inclusive billed totals from exclusive session export fields', () => {
-  const usage = parseOpenCodeUsageExport({ info: { version: '1.18.33' }, messages: [
-    { info: { id: 'user-1', role: 'user', tokens: { input: 999, output: 0 } } },
-    { info: { id: 'other-session', role: 'assistant', sessionID: 's2', tokens: { input: 700, output: 100 } } },
-    { info: { id: 'assistant-1', role: 'assistant', modelID: 'muse/spark', providerID: 'muse', sessionID: 's1', cost: 0, tokens: { input: 22, output: 8, reasoning: 3, cache: { read: 5, write: 2 } } } },
-  ] }, { sessionId: 's1', version: '1.18.33' });
+  const usage = parseOpenCodeUsageExport({ info: { id: 's1', tokens: { input: 22, output: 8, reasoning: 3, cache: { read: 5, write: 2 } } }, messages: [
+    { id: 'user-1', type: 'user', text: 'Do it.', files: [] },
+    ocMessage('assistant-1', { input: 22, output: 8, reasoning: 3, cache: { read: 5, write: 2 } }),
+    { id: 'idle-1', type: 'idle', outcome: 'succeeded' },
+  ] }, { sessionId: 's1', version: 'opencode v2.0.19' });
   assert.equal(usage.input_tokens, 29);
   assert.equal(usage.output_tokens, 11);
   assert.equal(usage.reasoning_tokens, 3);
@@ -82,11 +85,17 @@ test('OpenCode reconstructs inclusive billed totals from exclusive session expor
   assert.equal(usage.session_id, 's1');
 });
 
+test('OpenCode ignores an export of a different session', () => {
+  const usage = parseOpenCodeUsageExport({ info: { id: 's2' }, messages: [ocMessage('assistant-1', { input: 700, output: 100, reasoning: 0, cache: { read: 0, write: 0 } })] },
+    { sessionId: 's1', version: 'opencode v2.0.19' });
+  assert.equal(usage, null);
+});
+
 test('OpenCode preserves inclusive per-request samples when pricing a run total', () => {
-  const usage = parseOpenCodeUsageExport({ info: { version: '1.18.33' }, messages: [
-    { info: { id: 'assistant-1', sessionID: 's1', role: 'assistant', modelID: 'spark', providerID: 'muse', tokens: { input: 12, output: 3, reasoning: 1, cache: { read: 2, write: 0 } } } },
-    { info: { id: 'assistant-2', sessionID: 's1', role: 'assistant', modelID: 'spark', providerID: 'muse', tokens: { input: 120, output: 4, reasoning: 1, cache: { read: 20, write: 0 } } } },
-  ] }, { model: 'muse/spark', sessionId: 's1', version: '1.18.33' });
+  const usage = parseOpenCodeUsageExport({ info: { id: 's1' }, messages: [
+    ocMessage('assistant-1', { input: 12, output: 3, reasoning: 1, cache: { read: 2, write: 0 } }),
+    ocMessage('assistant-2', { input: 120, output: 4, reasoning: 1, cache: { read: 20, write: 0 } }),
+  ] }, { model: 'muse/spark', sessionId: 's1', version: 'opencode v2.0.19' });
   assert.equal(usage.scope, 'cumulative');
   assert.equal(usage.input_tokens, 154);
   assert.equal(usage.request_usage.length, 2);
@@ -96,15 +105,17 @@ test('OpenCode preserves inclusive per-request samples when pricing a run total'
 });
 
 test('OpenCode leaves billable totals unknown when export partitions are absent or version is unverified', () => {
-  const missing = parseOpenCodeUsageExport({ info: { version: '1.18.33' }, messages: [
-    { info: { id: 'assistant-1', sessionID: 's1', role: 'assistant', tokens: { input: 12, output: 3, cache: { read: 2 } } } },
-  ] }, { sessionId: 's1', version: '1.18.33' });
+  const missing = parseOpenCodeUsageExport({ info: { id: 's1' }, messages: [
+    ocMessage('assistant-1', { input: 12, output: 3, cache: { read: 2 } }),
+  ] }, { sessionId: 's1', version: 'opencode v2.0.19' });
   assert.equal(missing.input_tokens, undefined);
   assert.equal(missing.output_tokens, undefined);
   assert.equal(missing.complete, false);
 
-  const unverified = parseOpenCodeUsageExport({ messages: [] }, { model: 'muse/spark', sessionId: 's1', version: '1.19.0' });
-  assert.equal(unverified.scope, 'unknown');
-  assert.equal(unverified.trusted, false);
-  assert.equal(unverified.complete, false);
+  for (const version of ['1.18.33', 'opencode v2.1.0']) {
+    const unverified = parseOpenCodeUsageExport({ info: { id: 's1' }, messages: [] }, { model: 'muse/spark', sessionId: 's1', version });
+    assert.equal(unverified.scope, 'unknown');
+    assert.equal(unverified.trusted, false);
+    assert.equal(unverified.complete, false);
+  }
 });
