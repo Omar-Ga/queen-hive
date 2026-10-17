@@ -36,13 +36,8 @@ shows what changed without reading files whole.
 
 ## While a job runs
 
-Wait. `queenctl wait <job-id> --quiet` is the only command a running job needs.
-Each check you make in between (`status`, `events`, `executions`, a peek at
-the diff or the worker's output) is a full turn of your conversation and
-changes nothing about the job. If your terminal tool yields before the wait
-ends, keep waiting on that same command with the longest timeout it allows.
-Use `status` or `events` only when the user asks how it is going, or when
-`wait` itself fails.
+Only `queenctl wait` (see the rules). Use `status` or `events` only when the
+user asks how it is going, or when `wait` itself fails.
 
 ## Terminal states
 

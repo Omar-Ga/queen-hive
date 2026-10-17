@@ -25,15 +25,13 @@ itself; deleting that file brings the shipped one back.
 | How much you do yourself | Only orchestrate; read and research the code yourself; plan in depth before every job; edit code directly for small changes |
 | Workflow habits | Always add a Scout; prefer `test-first`; a particular workflow by default |
 | Models | Cheapest that works; quality first; a mix of model families for review |
-| Running jobs | Wait quietly; give updates; hand over the job ID and stop |
-| Verification | Trust the Reviewer and glance at the diff; always run the tests yourself |
+| Running jobs | See it through and report at the end; hand over the job ID and stop |
 | Reporting | One line; a full account; always list files changed |
 
 ## What it cannot change
 
-Everything under "Rules that do not bend" in `SKILL.md`: frozen jobs, one job
-per target, no resubmitting because monitoring broke, no restarting the
-service, no calling worker CLIs directly, honest reports. A request for a
+Everything under "Rules that do not bend" in `SKILL.md`, including silent
+waiting and workers owning verification. A request for a
 personality that breaks one of these: explain the rule and offer the closest
 thing that keeps it.
 
