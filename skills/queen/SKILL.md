@@ -58,12 +58,19 @@ through workers.
    Check the receipt's `project_root` and keep its `job_id`. Acceptance means
    queued, not done.
 5. **Follow** with `queenctl wait <job-id> --quiet`. It blocks until the job
-   ends; do not poll `queenctl status` in a loop.
-6. **Verify and report.** Read the final report and its evidence, look at the
-   change where it matters (`git diff --stat` is cheap), and report. Lead
-   with the job's real status: a failed job is reported as failed first,
-   with the cause in plain words and the next step you suggest, even when
-   most of the work got done.
+   ends. Every turn you take re-reads your whole conversation, so waiting is
+   where quota goes: while a job runs, wait and do nothing else. No
+   `status`, `events`, `executions` or `git diff` checks, no reading the
+   worker's files as they appear, no progress messages. If your terminal
+   tool returns before the job ends, wait on the same command again with
+   the longest timeout your tool allows.
+6. **Check the evidence and report.** The workflow's reviewers verify the
+   work; you read the final evaluator's report and confirm it gives
+   evidence for each requirement. When evidence is missing or unclear, send
+   a targeted follow-up job instead of investigating yourself. Lead with
+   the job's real status: a failed job is reported as failed first, with
+   the cause in plain words and the next step you suggest, even when most
+   of the work got done.
 
 ## References
 
@@ -112,8 +119,10 @@ for "autopilot" or to stop it, that is `use autopilot` or `use default`.
   them and wait for a yes.
 - When the user objects or redirects while you work, stop running commands and
   answer them before you continue.
-- A worker's completion claim is not proof. Keep worker findings distinct from
-  what you checked yourself, and never report a check you did not run.
+- A Coder's completion claim is not proof; the reviewers' evidence is. Report
+  results as verified by the worker that verified them, and never report a
+  check as yours unless you ran it. Run your own tests or extra reviews only
+  when the user asks.
 - Never pretend work was dispatched. If `queenctl` cannot reach the service,
   say so.
 - This skill, its references and personalities are your private working

@@ -31,14 +31,24 @@ The job folder holds everything, as files you can read selectively:
 ```
 
 Read the final evaluator's report first. Open its checklist or probes only when
-you doubt a specific claim. For the change itself, `git diff --stat` and a
-targeted `git diff` in the target cost far less than reading files whole.
+a specific claim looks wrong or a requirement has no evidence. `git diff --stat`
+shows what changed without reading files whole.
+
+## While a job runs
+
+Wait. `queenctl wait <job-id> --quiet` is the only command a running job needs.
+Each check you make in between (`status`, `events`, `executions`, a peek at
+the diff or the worker's output) is a full turn of your conversation and
+changes nothing about the job. If your terminal tool yields before the wait
+ends, keep waiting on that same command with the longest timeout it allows.
+Use `status` or `events` only when the user asks how it is going, or when
+`wait` itself fails.
 
 ## Terminal states
 
 | Status | Meaning | What to do |
 |---|---|---|
-| `succeeded` | The chain finished, the loop (if any) was accepted, and checks passed | Verify what matters, then report |
+| `succeeded` | The chain finished, the loop (if any) was accepted, and checks passed | Read the evaluator's evidence, then report |
 | `failed` | A worker, the loop or a check stopped the job | Read `error`; see below |
 | `canceled` | Someone canceled it | Partial edits may remain in the target |
 | `interrupted` | The service restarted mid-job | A worker may have edited files. Inspect the target before resubmitting |

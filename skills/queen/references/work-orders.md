@@ -32,8 +32,9 @@ sensible choices where you were silent.
 - Conventions to follow, or the guidance file that states them.
 
 ## Context
-- What you already found: relevant paths, existing helpers to reuse, decisions
-  already made with the user. Anything you know that saves the workers reading.
+- Pointers: the ticket, spec sections and guidance files that apply, and
+  decisions already made with the user. Add paths or helpers you already
+  know; do not explore the code to fill this in. The Coder reads the code.
 ```
 
 ## What makes the difference
