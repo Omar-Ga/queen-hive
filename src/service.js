@@ -25,7 +25,7 @@ import {
 import { createSseSink } from './sse-client.js';
 import { killProcessGroup, killProcessTree, processGroupAlive } from './proc.js';
 import { aggregateUsageSamples } from './usage.js';
-import { buildWorkerPrompt, prepareExecutionContext, publishExecutionOutputs } from './context.js';
+import { buildBeforeRunPrompt, buildWorkerPrompt, prepareExecutionContext, publishExecutionOutputs } from './context.js';
 import { agentSummary, agentWorker, byOrder, loadCatalog, templateSummary, templateWorkflow } from './catalog.js';
 import { personalityListing, setActivePersonality } from './personality.js';
 import { defaultDataDir, findExecutable, isWindows, prependPath, spawnCli } from './platform.js';
@@ -107,7 +107,7 @@ function parseGraceMs(value, fallbackMs) {
   return Math.floor(n);
 }
 
-const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'canceled', 'interrupted']);
+const TERMINAL_STATUSES = new Set(['succeeded', 'stopped', 'failed', 'canceled', 'interrupted']);
 function isTerminalStatus(status) {
   return TERMINAL_STATUSES.has(status);
 }
@@ -266,7 +266,12 @@ function executionSummary({result,handoff,...execution}) { return execution; }
 function jobRuntime(row) {
  const executions=executionsFor(row.job_id);
  const known=executions.filter(e => e.usage?.accounting_scope === 'execution').map(e => {const value={...e.usage};delete value.model;delete value.provider;delete value.session_id;value.scope='per-request';return {value,sampleId:e.execution_id};});
- return {executions:executions.map(executionSummary), active_execution_id:row.active_execution_id || null, loop:parseJson(row.loop_state_json), workflow_version:row.workflow_version || null,
+ const beforeSnapshot=parseJson(row.before_run_snapshot_json);
+ const beforeRun=executions.find(e=>e.placement === 'before-run');
+ const staged=beforeRun ? controlsFor(row.job_id,beforeRun.execution_id).find(c=>c.kind === 'before-run') : null;
+ const before=beforeSnapshot ? {...(beforeRun || {id:beforeSnapshot.id,name:beforeSnapshot.name,status:['queued','running'].includes(row.status) ? 'pending' : 'skipped'}),
+   staged_decision:staged?.decision || null,staged_report:beforeRun?.decision ? null : staged?.report || null} : null;
+ return {before_run:before,executions:executions.map(executionSummary), active_execution_id:row.active_execution_id || null, loop:parseJson(row.loop_state_json), workflow_version:row.workflow_version || null,
  job_dir:path.join(dataDir,'jobs',row.job_id),workspace_path:path.join(dataDir,'jobs',row.job_id),
  usage:aggregateUsageSamples(known),usage_incomplete:executions.some(e => !e.usage || e.usage.accounting_scope !== 'execution')};
 }
@@ -321,6 +326,7 @@ for (const [name, type] of Object.entries({
   acceptance_results_json: 'TEXT',
   workflow_id: 'TEXT',
   workflow_name: 'TEXT',
+  before_run_snapshot_json: 'TEXT',
   after_run_snapshot_json: 'TEXT',
   after_run_runs_json: 'TEXT',
 })) {
@@ -400,6 +406,7 @@ function readWorkflowsCollection() {
       active: true,
       nodes: Array.isArray(w.nodes) ? w.nodes : [],
       edges: Array.isArray(w.edges) ? w.edges : [],
+      before_run: w.before_run ?? null,
       after_run: Array.isArray(w.after_run) ? w.after_run : [],
     });
   }
@@ -602,6 +609,38 @@ async function saveWorkerManifest(workflowId, worker) {
   if (Number.isInteger(worker.after_run_interval)) manifest.after_run_interval = worker.after_run_interval;
   await writeFile(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2), { mode: 0o600 });
   return manifest;
+}
+
+function beforeRunFields(raw) {
+  if (!raw) return null;
+  return Object.fromEntries(['id','name','type','model','effort','variant','instructions','ending_prompt','handoff_prompt','skills']
+    .filter(key => raw[key] !== undefined).map(key => [key, raw[key]]));
+}
+
+function validateBeforeRun(raw, otherWorkers, options = {}) {
+  if (raw == null) return { valid: true, worker: null };
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { valid: false, error: 'Before-run agent must be an object or null.' };
+  const fail = error => ({ valid: false, error });
+  if (!isValidWorkerId(raw.id)) return fail('Before-run agent has an invalid worker ID.');
+  if (otherWorkers.some(w => w.id === raw.id)) return fail(`Before-run worker ID '${raw.id}' collides with another worker.`);
+  if (typeof raw.name !== 'string' || !raw.name.trim() || raw.name.length > 100) return fail('Before-run agent name must contain 1 to 100 characters.');
+  const adapterError = validateWorkerConfig(raw, options);
+  if (adapterError) return fail(adapterError);
+  if (typeof raw.instructions !== 'string' || !raw.instructions.trim() || raw.instructions.length > 20000) return fail('Before-run instructions must contain 1 to 20,000 characters.');
+  for (const key of ['ending_prompt','handoff_prompt']) if (raw[key] !== undefined && (typeof raw[key] !== 'string' || raw[key].length > 20000)) return fail(`Before-run ${key} must be text, at most 20,000 characters.`);
+  if (raw.skills !== undefined && (!Array.isArray(raw.skills) || raw.skills.some(id => !isValidWorkerId(id)))) return fail('Before-run skills must be valid skill IDs.');
+  if (raw.interval !== undefined || raw.after_run_interval !== undefined || raw.handoff_enabled === false || (raw.context_sources !== undefined && (!Array.isArray(raw.context_sources) || raw.context_sources.length))) return fail('Before-run agents have no interval or upstream context, and always require a report.');
+  return { valid: true, worker: { ...beforeRunFields(raw), skills: raw.skills || [] } };
+}
+
+async function effectiveBeforeRun(workflowId, raw) {
+  if (!raw) return null;
+  const manifest = await loadWorkerManifest(workflowId, raw.id);
+  return beforeRunFields(manifest || raw);
+}
+
+async function saveBeforeRun(workflowId, worker) {
+  return worker ? beforeRunFields(await saveWorkerManifest(workflowId, worker)) : null;
 }
 
 // --- Slice 08: after-run count triggers -------------------------------------
@@ -1440,7 +1479,8 @@ function cancelJob(jobId, reason) {
     }
     appendJobEvent(jobId, 'job.canceled', { payload: { reason: safeReason } });
     appendJobEvent(jobId, 'job.finished', { payload: { status: 'canceled', error_category: 'canceled' } });
-    broadcastJob(jobSelect.get(jobId), 'job-updated', { immediate: true });
+    if (row.before_run_snapshot_json) updateJob(jobId, { status: 'canceled', error: message, activity: 'Canceled before start' }, { immediate: true });
+    else broadcastJob(jobSelect.get(jobId), 'job-updated', { immediate: true });
     releaseJobState(jobId);
     tryDispatch();
     return { status: 200, job: publicJob(jobSelect.get(jobId)) };
@@ -1529,7 +1569,7 @@ function buildJobSummary(row) {
     }
   }
   let queueMs = null;
-  const firstStart = nodes.map((n) => n.started_at).filter(Boolean).sort()[0];
+  const firstStart = [...nodes, ...executionsFor(row.job_id).filter(e=>e.placement === 'before-run')].map((n) => n.started_at).filter(Boolean).sort()[0];
   if (firstStart && row.created_at) {
     const ms = Date.parse(firstStart) - Date.parse(row.created_at);
     if (Number.isFinite(ms) && ms >= 0) queueMs = ms;
@@ -1570,7 +1610,7 @@ function buildJobSummary(row) {
     created_at: row.created_at,
     updated_at: row.updated_at,
     error: row.error,
-    error_category: failedNode?.error_category || (row.status === 'failed' && ['failed','unknown'].includes(row.acceptance_status) ? `acceptance_${row.acceptance_status}` : null),
+    error_category: executionsFor(row.job_id).find(e=>e.placement === 'before-run' && e.status === 'failed')?.error_category || failedNode?.error_category || (row.status === 'failed' && ['failed','unknown'].includes(row.acceptance_status) ? `acceptance_${row.acceptance_status}` : null),
     nodes,
     after_run_runs: afterRunRuns,
     after_run_nodes: afterRunNodes,
@@ -1950,12 +1990,14 @@ async function getEffectiveWorkflow(workflowId = null) {
     });
   }
 
+  const beforeRun = await effectiveBeforeRun(wf.id, wf.before_run);
   return {
     ...wf,
+    before_run: beforeRun,
     nodes: effectiveNodes,
     after_run: effectiveAfterRun,
-    missing_models: workersMissingModel({ nodes: effectiveNodes, after_run: effectiveAfterRun }).map((w) => w.id),
-    unknown_models: workersUnknownModel({ nodes: effectiveNodes, after_run: effectiveAfterRun }).map((w) => w.id),
+    missing_models: workersMissingModel({ nodes: effectiveNodes, after_run: effectiveAfterRun, before_run: beforeRun }).map((w) => w.id),
+    unknown_models: workersUnknownModel({ nodes: effectiveNodes, after_run: effectiveAfterRun, before_run: beforeRun }).map((w) => w.id),
   };
 }
 
@@ -1979,14 +2021,14 @@ function escapesTarget(p) {
 }
 
 function workersMissingModel(workflow) {
-  return [...(workflow?.nodes || []), ...(workflow?.after_run || [])].filter((w) => !String(w?.model || '').trim());
+  return [...(workflow?.nodes || []), ...(workflow?.after_run || []), ...(workflow?.before_run ? [workflow.before_run] : [])].filter((w) => !String(w?.model || '').trim());
 }
 // Workers whose model is not in their CLI's last successful model listing:
 // usually a typo, which only shows as a provider error at run time. A warning,
 // never a block: the CLIs accept custom models and the cache can be
 // stale. Uses the cache only, so it never starts a CLI.
 function workersUnknownModel(workflow) {
-  return [...(workflow?.nodes || []), ...(workflow?.after_run || [])].filter((w) => {
+  return [...(workflow?.nodes || []), ...(workflow?.after_run || []), ...(workflow?.before_run ? [workflow.before_run] : [])].filter((w) => {
     const model = String(w?.model || '').trim();
     const listed = modelsCache[w?.type];
     if (!model || !Array.isArray(listed) || !listed.length || modelsCache.errors?.[w.type]) return false;
@@ -3600,7 +3642,8 @@ function statusSignature(row) {
   try {
     afterRun = (JSON.parse(row.after_run_runs_json || '[]') || []).map((n) => `${n.id}:${n.status}`).join(',');
   } catch {}
-  return `${row.status}|${nodes}|${afterRun}`;
+  const before = executionsFor(row.job_id).find(e => e.placement === 'before-run');
+  return `${row.status}|${nodes}|${afterRun}|${before?.status || ''}:${before?.decision || ''}`;
 }
 
 function sendJobFrame(row, event) {
@@ -3656,9 +3699,21 @@ function updateJob(jobId, fields, { immediate = false } = {}) {
   try {
     if (fields.node_runs_json) for (const run of parseJson(fields.node_runs_json,[])) persistExecution(jobId,run);
     if (fields.status && isTerminalStatus(fields.status)) {
+      const current=jobSelect.get(jobId);
+      const beforeChain=current.before_run_snapshot_json && !executionsFor(jobId).some(e=>e.placement !== 'before-run');
+      if(beforeChain) {
+        const reason=`Workflow did not start: ${fields.status}.`;
+        fields.node_runs_json=JSON.stringify(parseJson(fields.node_runs_json || current.node_runs_json,[]).map(run=>({...run,status:'skipped',reason})));
+        fields.discovery_status='skipped';fields.coder_status='skipped';
+        if(parseJson(current.acceptance_checks_json,[]).length) {
+          fields.acceptance_status='unknown';
+          fields.acceptance_results_json=JSON.stringify(parseJson(current.acceptance_checks_json,[]).map(c=>({check_id:c.id,check_type:c.type,status:'unknown',expected:c.config,
+            actual:{skipped:true,reason:fields.status},evidence:reason,timestamp:new Date().toISOString(),baseline_captured:false})));
+        }
+      }
       fields.active_execution_id=null;
       const loop=parseJson(jobSelect.get(jobId)?.loop_state_json);
-      if(loop && loop.status !== 'accepted') fields.loop_state_json=JSON.stringify({...loop,status:'failed'});
+      if(loop && loop.status !== 'accepted') fields.loop_state_json=JSON.stringify({...loop,status:beforeChain ? 'skipped' : 'failed'});
       for(const run of executionsFor(jobId).filter(e=>e.status === 'running')) {
         finishNodeTiming(run);run.status='failed';run.error=fields.error || 'Execution stopped.';run.error_category=fields.status;
         persistExecution(jobId,run);
@@ -3892,32 +3947,36 @@ function controlsFor(jobId, executionId) {
  return db.prepare('SELECT kind,payload_json FROM worker_controls WHERE job_id = ? AND execution_id = ? ORDER BY rowid').all(jobId,executionId).map(r=>({kind:r.kind,...JSON.parse(r.payload_json)}));
 }
 function acceptWorkerControl(jobId,nodeId,body,kind) {
+ if(!body || typeof body !== 'object' || Array.isArray(body)) return {status:400,error:'Control must be a JSON object.'};
  const row=jobSelect.get(jobId);
  if(!row) return {status:404,error:'Job not found.'};
  let executionId=body.execution_id;
  const legacy=kind === 'handoff' && !executionId && !row.loop_snapshot_json;
- if(legacy) executionId=executionsFor(jobId).find(e=>e.node_id === nodeId && e.status === 'running')?.execution_id;
+ if(legacy) executionId=executionsFor(jobId).find(e=>e.node_id === nodeId && e.status === 'running' && e.placement !== 'before-run')?.execution_id;
  const submissionId=body.submission_id || (legacy ? randomUUID() : null);
  if(typeof executionId !== 'string' || typeof submissionId !== 'string' || !submissionId || submissionId.length > 200) return {status:400,error:'execution_id and submission_id are required.'};
- const field=kind === 'complete' ? 'evidence' : kind === 'finish' ? 'result' : 'handoff';
+ if(kind === 'before-run' && !['continue','stop'].includes(body.decision)) return {status:400,error:'decision must be continue or stop.'};
+ const field=kind === 'before-run' ? 'report' : kind === 'complete' ? 'evidence' : kind === 'finish' ? 'result' : 'handoff';
  if(kind === 'finish' && !['completed','blocked'].includes(body.status)) return {status:400,error:'status must be completed or blocked.'};
  const text=body[field];
  if(typeof text !== 'string' || !text.trim() || text.length > 20000) return {status:400,error:`${field} must be nonempty text (max 20,000 characters).`};
- const payload={execution_id:executionId,node_id:nodeId,[field]:text.trim(),...(kind === 'finish' ? {status:body.status} : {})};
+ const payload={execution_id:executionId,node_id:nodeId,[field]:text.trim(),...(kind === 'finish' ? {status:body.status} : {}),...(kind === 'before-run' ? {decision:body.decision} : {})};
  const encoded=JSON.stringify(payload);
  const receipt=db.prepare('SELECT * FROM worker_controls WHERE job_id = ? AND submission_id = ?').get(jobId,submissionId);
  if(receipt) return receipt.kind === kind && receipt.payload_json === encoded ? {status:200,ok:true,job_id:jobId,node_id:nodeId,execution_id:executionId,submission_id:submissionId,idempotent_replay:true} : {status:409,error:'Control submission ID is already bound to a different payload.'};
  const run=executionsFor(jobId).find(e=>e.execution_id === executionId);
  if(row.status !== 'running' || row.active_execution_id !== executionId || run?.node_id !== nodeId || run.status !== 'running') return {status:409,error:'Control targets a stale or inactive worker execution.'};
+ if((run.placement === 'before-run') !== (kind === 'before-run')) return {status:409,error:'Control does not match the active execution placement.'};
  const loop=parseJson(row.loop_snapshot_json), evaluator=loop?.source === nodeId;
  if(kind === 'complete' && !evaluator) return {status:409,error:'Only the active loop evaluator can complete the loop.'};
  if(kind === 'finish' && evaluator && body.status !== 'blocked') return {status:409,error:'Evaluator must request repair or loop completion.'};
  const existing=controlsFor(jobId,executionId);
+ if(kind === 'before-run' && existing.some(c=>c.decision !== body.decision || c.report !== text.trim())) return {status:409,error:'Before-run decision is already bound to different content.'};
  if(existing.some(c=>c.status === 'blocked') && !(kind === 'finish' && body.status === 'blocked')) return {status:409,error:'Execution has already reported blocked.'};
  if(kind !== 'finish' && existing.some(c=>c.kind !== kind && c.kind !== 'finish' && evaluator)) return {status:409,error:'Conflicting loop decisions for this execution.'};
  if(!legacy && existing.some(c=>c.kind === kind && !(kind === 'finish' && body.status === 'blocked' && c.status === 'completed') && (c[field] !== text.trim() || (kind === 'finish' && c.status !== body.status)))) return {status:409,error:'Execution control is already bound to different content.'};
  db.prepare('INSERT INTO worker_controls VALUES(?,?,?,?,?)').run(jobId,submissionId,executionId,kind,encoded);
- appendJobEvent(jobId,kind === 'finish' ? 'node.completion_recorded' : kind === 'complete' ? 'loop.decision_recorded' : 'node.handoff_recorded',{nodeId,payload:{execution_id:executionId,via:'cli',status:body.status,decision:evaluator && kind !== 'finish' ? (kind === 'complete' ? 'complete' : 'repeat') : null,length:text.trim().length}});
+ appendJobEvent(jobId,kind === 'before-run' ? 'before_run.decision_recorded' : kind === 'finish' ? 'node.completion_recorded' : kind === 'complete' ? 'loop.decision_recorded' : 'node.handoff_recorded',{nodeId,payload:{execution_id:executionId,via:'cli',status:body.status,decision:kind === 'before-run' ? body.decision : evaluator && kind !== 'finish' ? (kind === 'complete' ? 'complete' : 'repeat') : null,length:text.trim().length}});
  return {status:200,ok:true,job_id:jobId,node_id:nodeId,execution_id:executionId,submission_id:submissionId,idempotent_replay:false};
 }
 function recordedWorkerResult(jobId, executionId, evaluator) {
@@ -3955,6 +4014,77 @@ function executionInputs(jobId,worker,i,chain,loop,repair) {
  for(const source of worker.context_sources || []) add(source,'selected upstream context');
  return refs;
 }
+async function runBeforeRun(jobId, worker, workOrder, projectRoot) {
+  const executionId=randomUUID();
+  const meta=getAdapter(worker.type)?.metadata();
+  const run={id:worker.id,node_id:worker.id,name:worker.name,type:worker.type,model:worker.model,
+    effort:meta?.supportsEffort ? (normalizeWorkerEffort(worker.type,worker.effort) || meta.defaultEffort || null) : null,
+    variant:meta?.supportsVariant ? (worker.variant || '') : null,skills:(worker.skills || []).map(s=>s.id),
+    placement:'before-run',execution_id:executionId,sequence:1,pass:1,status:'running',decision:null,
+    result:null,handoff:null,error:null,error_category:null,started_at:new Date().toISOString(),finished_at:null,usage:null,inputs:[]};
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare('INSERT INTO node_executions VALUES(?,?,?,?,?)').run(executionId,jobId,worker.id,1,JSON.stringify(run));
+    db.prepare('UPDATE jobs SET active_execution_id = ? WHERE job_id = ?').run(executionId,jobId);
+    db.exec('COMMIT');
+  } catch(error) {db.exec('ROLLBACK');throw error;}
+  appendJobEvent(jobId,'node.started',{nodeId:worker.id,payload:{placement:'before-run',execution_id:executionId,adapter:worker.type,model:worker.model}});
+  updateJob(jobId,{activity:`Running before-run ${worker.name}`});
+  const active=()=>jobSelect.get(jobId)?.status === 'running';
+  try {
+    for(const skill of worker.skills || []) await access(skill.snapshotPath,fsConstants.R_OK);
+    const context=await prepareExecutionContext({dataDir,jobId,executionId,worker,workOrder,projectRoot,
+      placement:'before-run',serviceUrl:`http://${host}:${port}`});
+    if(!active()) return null;
+    run.paths=context.paths;run.prompt_path=context.paths.prompt;persistExecution(jobId,run);
+    await runAdapterWorker(worker.type,{
+      cwd:projectRoot,model:worker.model,effort:worker.effort || '',variant:worker.variant || '',prompt:context.prompt,
+      completionMode:'control-only',getRecordedResult:()=>{
+        const decision=controlsFor(jobId,executionId).find(c=>c.kind === 'before-run');
+        return decision ? {status:'completed',result:decision.report,handoff:decision.report} : null;
+      },
+      schemaPath:workerSchemaPath,stderrPath:context.paths.stderr,timeoutMs:printTimeoutMs,timeoutLabel:printTimeout,
+      env:{...prependPath(process.env,workerBinDir),...context.env,QUEEN_JOB_ID:jobId,QUEEN_NODE_ID:worker.id,
+        QUEEN_TOKEN:workerToken(jobId),QUEEN_URL:`http://${host}:${port}`},
+      onSession:({sessionId})=>{run.session_id=sessionId;persistExecution(jobId,run);},
+      onSpawn:child=>trackChild(jobId,worker.id,child,executionId),
+      onTranscript:event=>appendTranscriptEvent(jobId,worker.id,{...event,execution_id:executionId}),
+      onUsage:usage=>{const value=normalizeUsage(usage,{adapter:worker.type,model:worker.model});if(usage?.accounting_scope === 'session') run.session_usage=value;else run.usage=value || run.usage;persistExecution(jobId,run);},
+      onActivity:signal=>{if(!active()) return;const described={...describeSignal(jobId,worker.id,signal),execution_id:executionId};updateJob(jobId,{activity:`${worker.name}: ${described.display}`.slice(0,300)});maybePersistActivity(jobId,worker.id,described);},
+      onDiagnostic:signal=>{if(!active()) return;const described={...describeSignal(jobId,worker.id,signal),execution_id:executionId};if(described.kind) persistDiagnostic(jobId,worker.id,described);},
+    });
+    if(!active()) return null;
+    const control=controlsFor(jobId,executionId).find(c=>c.kind === 'before-run');
+    if(!control) throw Object.assign(new Error('Before-run execution ended without an explicit CLI decision.'),{code:'before_run_decision_missing'});
+    run.paths=await publishExecutionOutputs({dataDir,jobId,executionId,result:control.report,handoff:control.report});
+    if(!active()) return null;
+    run.status='succeeded';run.decision=control.decision;run.result=control.report;run.handoff=control.report;finishNodeTiming(run);
+    // No await between committing the decision and the terminal/start gate.
+    persistExecution(jobId,run);
+    appendTranscriptEvent(jobId,worker.id,{kind:'result',role:'assistant',content:control.report,milestone:true,execution_id:executionId});
+    appendJobEvent(jobId,'before_run.decided',{nodeId:worker.id,payload:{execution_id:executionId,decision:control.decision}});
+    appendJobEvent(jobId,'node.completed',{nodeId:worker.id,payload:{placement:'before-run',execution_id:executionId,duration_ms:run.duration_ms,usage:run.usage}});
+    if(control.decision === 'stop') {
+      appendJobEvent(jobId,'job.finished',{payload:{status:'stopped'}});
+      updateJob(jobId,{status:'stopped',activity:'Stopped before workflow start',result_json:JSON.stringify(control.report),error:null},{immediate:true});
+      releaseJobState(jobId);return null;
+    }
+    updateJob(jobId,{active_execution_id:null,activity:'Before-run continued; starting workflow'},{immediate:true});
+    return {execution_id:executionId,node_id:worker.id,name:worker.name,purpose:'before-run handoff',handoff:control.report,path:run.paths.handoff};
+  } catch(error) {
+    if(!active()) return null;
+    run.status='failed';run.error=scrubOpaqueTokens(error?.message || 'Before-run execution failed.',[worker.model]);
+    run.error_category=error.code || classifyError(run.error);
+    run.exit=error.exit ? {code:error.exit.code,signal:error.exit.signal,timeout:Boolean(error.exit.timedOut),stderr_bytes:error.exit.stderr_bytes} : null;
+    run.result=controlsFor(jobId,executionId).find(c=>c.kind === 'before-run')?.report || null;
+    finishNodeTiming(run);persistExecution(jobId,run);
+    appendJobEvent(jobId,'node.failed',{nodeId:worker.id,payload:{placement:'before-run',execution_id:executionId,error_category:run.error_category,error:sanitizeUntrustedText(run.error,MAX_ACTIVITY_CHARS)}});
+    appendJobEvent(jobId,'job.finished',{payload:{status:'failed',error_category:run.error_category}});
+    updateJob(jobId,{status:'failed',activity:'Before-run failed; workflow did not start',error:run.error},{immediate:true});
+    releaseJobState(jobId);return null;
+  } finally {untrackChild(jobId,worker.id);}
+}
+
 async function runJobOwned(jobId, claimedRoot) {
   let row = jobSelect.get(jobId);
   if (!row || row.status !== 'queued') return;
@@ -4001,13 +4131,15 @@ async function runJobOwned(jobId, claimedRoot) {
     };
   });
 
+  const beforeWorker=parseJson(row.before_run_snapshot_json);
   // Atomic queued -> running gate against a concurrent cancel. Only the
   // winner proceeds; the loser is a no-op (cancel) or abort (dispatch).
   const startResult = db.prepare(
-    "UPDATE jobs SET status = 'running', activity = ?, node_runs_json = ?, discovery_status = 'running', updated_at = ? WHERE job_id = ? AND status = 'queued'"
+    "UPDATE jobs SET status = 'running', activity = ?, node_runs_json = ?, discovery_status = ?, updated_at = ? WHERE job_id = ? AND status = 'queued'"
   ).run(
-    `Starting ${chain[0].name}`,
+    `Starting ${beforeWorker?.name || chain[0].name}`,
     JSON.stringify(nodeRuns),
+    beforeWorker ? 'pending' : 'running',
     new Date().toISOString(),
     jobId
   );
@@ -4015,6 +4147,8 @@ async function runJobOwned(jobId, claimedRoot) {
   appendJobEvent(jobId, 'job.started', { payload: { node_ids: chain.map((w) => w.id) } });
   broadcastJob(jobSelect.get(jobId), 'job-updated', { immediate: true });
 
+  const beforeInput=beforeWorker ? await runBeforeRun(jobId,beforeWorker,row.work_order,jobProjectRoot) : null;
+  if(jobSelect.get(jobId)?.status !== 'running' || (beforeWorker && !beforeInput)) return;
   let currentHandoff = null;
   const loop=parseJson(row.loop_snapshot_json);
   let loopState=parseJson(row.loop_state_json);
@@ -4078,9 +4212,11 @@ async function runJobOwned(jobId, claimedRoot) {
       }
 
       const inputs=executionInputs(jobId,worker,i,chain,loop,repair);
+      if(beforeInput && i === 0 && pass === 1) inputs.unshift(beforeInput);
       const context=await prepareExecutionContext({dataDir,jobId,executionId,worker,workOrder:row.work_order,inputs,
        position:i+1,totalWorkers:chain.length,nextWorkerName:chain[i+1]?.name,resumed:Boolean(resumeSessionId),
        loop:inBody ? {...loop,pass,is_evaluator:i === loop.source_index,guidance:i === loop.source_index ? EVALUATOR_GUIDANCE : ''} : null});
+      if(jobSelect.get(jobId)?.status !== 'running') return;
       prompt=context.prompt;
       nodeRuns[i].inputs=context.inputs.map(({handoff,...ref})=>ref);
       nodeRuns[i].input_refs=nodeRuns[i].inputs;nodeRuns[i].paths=context.paths;nodeRuns[i].prompt_path=context.paths.prompt;
@@ -4621,7 +4757,7 @@ async function apiOwned(req, res) {
   }
   const workerJob = workerTokenJob(req);
   if (workerJob) {
-    const control = /^\/v1\/jobs\/([^/]+)\/nodes\/[^/]+\/(?:handoff|loop-complete|complete)$/.exec(pathname);
+    const control = /^\/v1\/jobs\/([^/]+)\/nodes\/[^/]+\/(?:handoff|loop-complete|complete|before-run-decision)$/.exec(pathname);
     let ownControl = false;
     try { ownControl = req.method === 'POST' && Boolean(control) && decodeURIComponent(control[1]) === workerJob; } catch {}
     if (req.headers.origin || (req.method !== 'GET' && !ownControl)) {
@@ -4637,16 +4773,24 @@ async function apiOwned(req, res) {
       ? validateAfterRunList(Array.isArray(workflow.after_run) ? workflow.after_run : [], new Set(validation.chain.map((w) => String(w.id))), { modelOptional: true })
       : null;
     if (!validation.valid || !after.valid) return send(res, 200, { valid: false, error: validation.error || after.error });
-    const missing = workersMissingModel({ nodes: validation.chain, after_run: after.workers }).map((w) => w.id);
-    const unknown = workersUnknownModel({ nodes: validation.chain, after_run: after.workers }).map((w) => w.id);
+    const before = validateBeforeRun(workflow.before_run, [...validation.chain, ...after.workers], { modelOptional: true });
+    if (!before.valid) return send(res, 200, { valid: false, error: before.error });
+    const missing = workersMissingModel({ nodes: validation.chain, after_run: after.workers, before_run: before.worker }).map((w) => w.id);
+    const unknown = workersUnknownModel({ nodes: validation.chain, after_run: after.workers, before_run: before.worker }).map((w) => w.id);
     return send(res, 200, {
       valid: true, error: null, chain: validation.chain.map((w) => w.id),
       loop: validation.loop ? { from: validation.loop.source, to: validation.loop.target, max_passes: validation.loop.max_passes } : null,
-      after_run: after.workers.map((w) => w.id), missing_models: missing, unknown_models: unknown, runnable: validation.chain.length > 0 && missing.length === 0,
+      ...(before.worker ? { before_run: before.worker.id } : {}), after_run: after.workers.map((w) => w.id), missing_models: missing, unknown_models: unknown, runnable: validation.chain.length > 0 && missing.length === 0,
     });
   }
   if(req.method === 'POST' && pathname === '/v1/workflows/preview') {
-   const body=await readJson(req),worker=body.workflow?.nodes?.find(n=>n.id === body.node_id);
+   const body=await readJson(req);
+   if (body.workflow?.before_run?.id === body.node_id) {
+     const before=validateBeforeRun(body.workflow.before_run,[...(body.workflow.nodes || []),...(body.workflow.after_run || [])],{modelOptional:true});
+     if(!before.valid) return send(res,400,{error:before.error});
+     return send(res,200,{prompt:buildBeforeRunPrompt({worker:before.worker,workOrder:'[unchanged original work order]'})});
+   }
+   const worker=body.workflow?.nodes?.find(n=>n.id === body.node_id);
    if(!worker) return send(res,400,{error:'Preview worker was not found.'});
    const forward=validateForwardChain({...body.workflow,edges:(body.workflow.edges || []).filter(e=>e.kind !== 'loop')}, { modelOptional: true });
    if(!forward.valid) return send(res,400,{error:forward.error});
@@ -4656,6 +4800,7 @@ async function apiOwned(req, res) {
    const loop=edge && workerIndex >= targetIndex && workerIndex <= sourceIndex ? {...edge,pass:1,is_evaluator:edge.source === worker.id,guidance:edge.source === worker.id ? EVALUATOR_GUIDANCE : ''}:null;
    const previewSources=[...(predecessor && predecessor.handoff_enabled !== false ? [predecessor.id]:[]),...(worker.context_sources || [])];
    const inputs=[...new Set(previewSources)].map(node_id=>({node_id,name:ordered.find(n=>n.id === node_id)?.name,purpose:node_id === predecessor?.id ? 'predecessor':'selected upstream context',path:`[${node_id} handoff path]`}));
+   if(workerIndex === 0 && body.workflow.before_run) inputs.unshift({node_id:body.workflow.before_run.id,name:body.workflow.before_run.name,purpose:'before-run handoff',path:'[before-run handoff path]'});
    return send(res,200,{prompt:buildWorkerPrompt({worker,preview:true,inputs,loop,totalWorkers:ordered.length,position:workerIndex+1,nextWorkerName:ordered[workerIndex+1]?.name})});
   }
   const executionMatch=/^\/v1\/jobs\/([^/]+)\/executions(?:\/([^/]+))?$/.exec(pathname);
@@ -4676,14 +4821,14 @@ async function apiOwned(req, res) {
     if (!isValidWorkflowId(workflowId) || !isValidWorkerId(nodeId)) return send(res, 400, { error: 'Invalid workflow or node ID.' });
     const historyLimit = Math.min(100, Math.max(1, Math.floor(Number(url.searchParams.get('limit') || 50)) || 50));
     const historyOffset = Math.max(0, Math.floor(Number(url.searchParams.get('offset') || 0)) || 0);
-    const history = db.prepare('SELECT job_id, workflow_id, workflow_name, status, created_at, node_runs_json, chain_snapshot_json FROM jobs WHERE workflow_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?').all(workflowId, historyLimit + 1, historyOffset);
+    const history = db.prepare('SELECT job_id, workflow_id, workflow_name, status, created_at, node_runs_json, chain_snapshot_json, before_run_snapshot_json FROM jobs WHERE workflow_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?').all(workflowId, historyLimit + 1, historyOffset);
     const hasMore = history.length > historyLimit;
     const runs = [];
     for (const job of history.slice(0, historyLimit)) {
       let chain = [], nodeRuns = [];
       try { chain = JSON.parse(job.chain_snapshot_json || '[]'); } catch {}
       try { nodeRuns = JSON.parse(job.node_runs_json || '[]'); } catch {}
-      const worker = chain.find((entry) => entry.id === nodeId);
+      const worker = [...chain, parseJson(job.before_run_snapshot_json)].find((entry) => entry?.id === nodeId);
       if (!worker) continue;
       const historyRuns=executionsFor(job.job_id).filter(e=>e.node_id === nodeId);
       for(const run of historyRuns.length ? historyRuns : [nodeRuns.find(entry=>entry.id === nodeId)]) {
@@ -4720,7 +4865,7 @@ async function apiOwned(req, res) {
     let chain = [], nodeRuns = [];
     try { chain = JSON.parse(row.chain_snapshot_json || '[]'); } catch {}
     try { nodeRuns = JSON.parse(row.node_runs_json || '[]'); } catch {}
-    const worker = chain.find((entry) => entry.id === nodeId);
+    const worker = [...chain,parseJson(row.before_run_snapshot_json)].find((entry) => entry?.id === nodeId);
     if (!worker) return send(res, 404, { error: 'Transcript is unavailable for this legacy or unknown node.' });
     const afterSeq = Math.max(0, Math.floor(Number(url.searchParams.get('after_seq') || 0)) || 0);
     const limit = Math.min(200, Math.max(1, Math.floor(Number(url.searchParams.get('limit') || 100)) || 100));
@@ -4728,7 +4873,7 @@ async function apiOwned(req, res) {
     const records = db.prepare("SELECT seq, at, event_json FROM node_transcripts WHERE job_id = ? AND node_id = ? AND seq > ? AND (? IS NULL OR json_extract(event_json, '$.execution_id') = ?) ORDER BY seq LIMIT ?").all(jobId,nodeId,afterSeq,executionId,executionId,limit);
     const count = db.prepare('SELECT COUNT(*) AS count FROM node_transcripts WHERE job_id = ? AND node_id = ?').get(jobId, nodeId).count;
     if (count === 0) return send(res, 404, { error: 'Transcript is not available for this run.', unavailable: true });
-    const run = executionId ? executionsFor(jobId).find(e=>e.execution_id === executionId && e.node_id === nodeId) : nodeRuns.find((entry) => entry.id === nodeId);
+    const run = executionId ? executionsFor(jobId).find(e=>e.execution_id === executionId && e.node_id === nodeId) : executionsFor(jobId).filter(e=>e.node_id === nodeId).at(-1) || nodeRuns.find((entry) => entry.id === nodeId);
     return send(res, 200, {
       job_id: jobId,
       workflow_id: row.workflow_id || null,
@@ -4787,10 +4932,13 @@ async function apiOwned(req, res) {
     const chainIds = new Set(validation.chain.map((w) => String(w.id)));
     const afterValidation = validateAfterRunList(afterRunInput, chainIds, { modelOptional: true });
     if (!afterValidation.valid) return send(res, 400, { error: afterValidation.error });
+    const before = validateBeforeRun(input.before_run, [...nodes, ...afterValidation.workers], { modelOptional: true });
+    if (!before.valid) return send(res, 400, { error: before.error });
+    const savedBeforeRun = await saveBeforeRun(id, before.worker);
     const savedNodes = await saveWorkflowNodesToManifests(id, nodes);
     const savedAfterRun = await saveAfterRunToManifests(id, afterValidation.workers);
     const savedEdges = edges.map(savedEdge);
-    const saved = { id, name, version: 1, active: true, nodes: savedNodes, edges: savedEdges, after_run: savedAfterRun };
+    const saved = { id, name, version: 1, active: true, nodes: savedNodes, edges: savedEdges, before_run: savedBeforeRun, after_run: savedAfterRun };
     collection.workflows.push(saved);
     writeWorkflowsCollection(collection);
     return send(res, 201, { workflow: await getEffectiveWorkflow(id), default_id: collection.defaultId });
@@ -4843,6 +4991,10 @@ async function apiOwned(req, res) {
     const chainIds = new Set(validation.chain.map((w) => String(w.id)));
     const afterValidation = validateAfterRunList(afterRunInput, chainIds, { modelOptional: true });
     if (!afterValidation.valid) return send(res, 400, { error: afterValidation.error });
+    const beforeInput = input.before_run !== undefined ? input.before_run : await effectiveBeforeRun(workflowId, existing.before_run);
+    const before = validateBeforeRun(beforeInput, [...nodes, ...afterValidation.workers], { modelOptional: true });
+    if (!before.valid) return send(res, 400, { error: before.error });
+    const savedBeforeRun = input.before_run !== undefined ? await saveBeforeRun(workflowId, before.worker) : before.worker;
     const savedNodes = input.nodes !== undefined
       ? await saveWorkflowNodesToManifests(workflowId, nodes)
       : nodes.map((n, idx) => ({
@@ -4880,7 +5032,7 @@ async function apiOwned(req, res) {
       }));
     const savedEdges = edges.map(savedEdge);
     const prevAfterRun = Array.isArray(existing.after_run) ? existing.after_run : [];
-    const saved = { id: workflowId, name, version: (existing.version || 0) + 1, active: true, nodes: savedNodes, edges: savedEdges, after_run: savedAfterRun };
+    const saved = { id: workflowId, name, version: (existing.version || 0) + 1, active: true, nodes: savedNodes, edges: savedEdges, before_run: savedBeforeRun, after_run: savedAfterRun };
     collection.workflows = collection.workflows.map((w) => (w.id === workflowId ? saved : w));
     writeWorkflowsCollection(collection);
     try { syncAfterRunBaselinesOnSave(workflowId, prevAfterRun, savedAfterRun); } catch {}
@@ -5034,6 +5186,9 @@ async function apiOwned(req, res) {
     const legacyAfterRun = Array.isArray(workflow.after_run) ? workflow.after_run : (Array.isArray(defaultRaw.after_run) ? defaultRaw.after_run : []);
     const afterValidation = validateAfterRunList(legacyAfterRun, chainIds, { modelOptional: true });
     if (!afterValidation.valid) return send(res, 400, { error: afterValidation.error });
+    const before = validateBeforeRun(workflow.before_run !== undefined ? workflow.before_run : await effectiveBeforeRun(defaultRaw.id, defaultRaw.before_run), [...workflow.nodes, ...afterValidation.workers], { modelOptional: true });
+    if (!before.valid) return send(res, 400, { error: before.error });
+    const savedBeforeRun = workflow.before_run !== undefined ? await saveBeforeRun(defaultRaw.id, before.worker) : before.worker;
     const savedNodes = await saveWorkflowNodesToManifests(defaultRaw.id, workflow.nodes);
     const savedEdges = workflow.edges.map(savedEdge);
     const afterRunTouched = Array.isArray(workflow.after_run);
@@ -5047,6 +5202,7 @@ async function apiOwned(req, res) {
       active: true,
       nodes: savedNodes,
       edges: savedEdges,
+      before_run: savedBeforeRun,
       after_run: savedAfterRun,
     };
     collection.workflows = collection.workflows.map((w) => (w.id === defaultRaw.id ? saved : w));
@@ -5162,6 +5318,8 @@ async function apiOwned(req, res) {
     if (!afterRunValidation.valid) {
       return send(res, 400, { error: afterRunValidation.error });
     }
+    const before = validateBeforeRun(currentWorkflow.before_run, [...validation.chain, ...afterRunValidation.workers]);
+    if (!before.valid) return send(res, 400, { error: before.error });
     const jobId = randomUUID();
     const now = new Date().toISOString();
 
@@ -5197,7 +5355,7 @@ async function apiOwned(req, res) {
     }
 
     const chain = [];
-    for (const w of validation.chain) {
+    for (const w of [...(before.worker ? [before.worker] : []), ...validation.chain]) {
       // Snapshot worker manifest
       const workerSnapshotDir = path.join(snapshotWorkersDir, w.id);
       await mkdir(workerSnapshotDir, { recursive: true, mode: 0o700 });
@@ -5266,6 +5424,8 @@ async function apiOwned(req, res) {
         skills: assignedSkills,
       });
     }
+
+    const beforeRunSnapshot = before.worker ? beforeRunFields(chain.shift()) : null;
 
     // Snapshot after-run workers (frozen intervals + configs + skills).
     const snapshotAfterRunDir = path.join(snapshotDir, 'after_run');
@@ -5339,6 +5499,10 @@ async function apiOwned(req, res) {
       });
     }
 
+    await writeFile(path.join(snapshotDir, 'workflow.json'), JSON.stringify({
+      id: currentWorkflow.id, name: currentWorkflow.name, version: currentWorkflow.version,
+      before_run: beforeRunSnapshot, nodes: chain, edges: currentWorkflow.edges, after_run: afterRunSnapshot,
+    }, null, 2), { mode: 0o600 });
     const initialNodeRuns = chain.map((w) => {
       const meta = w?.type ? getAdapter(w.type)?.metadata?.() : null;
       return {
@@ -5367,13 +5531,13 @@ async function apiOwned(req, res) {
         job_id, submission_id, work_order, profile_instructions, status, activity, created_at, updated_at,
         chain_snapshot_json, node_runs_json, run_coder, project_root,
         acceptance_checks_json, acceptance_status, workflow_id, workflow_name,
-        after_run_snapshot_json, after_run_runs_json,loop_snapshot_json,loop_state_json,workflow_version
-      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        before_run_snapshot_json, after_run_snapshot_json, after_run_runs_json,loop_snapshot_json,loop_state_json,workflow_version
+      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      jobId, submissionId, body.work_order, chain[0].instructions, 'queued', `Queued for ${chain[0].name}`, now, now,
+      jobId, submissionId, body.work_order, chain[0].instructions, 'queued', `Queued for ${beforeRunSnapshot?.name || chain[0].name}`, now, now,
       JSON.stringify(chain), JSON.stringify(initialNodeRuns), chain.some((w) => w.type === 'codex') ? 1 : 0, projectRoot,
       JSON.stringify(acceptanceChecks.checks || []), acceptanceStatus, selectedRaw.id, selectedRaw.name,
-      JSON.stringify(afterRunSnapshot), null,validation.loop ? JSON.stringify(validation.loop) : null,
+      beforeRunSnapshot ? JSON.stringify(beforeRunSnapshot) : null, JSON.stringify(afterRunSnapshot), null,validation.loop ? JSON.stringify(validation.loop) : null,
       validation.loop ? JSON.stringify({...validation.loop,pass:1,status:'pending',rounds:[],latest_findings:null}) : null,currentWorkflow.version
     );
     jobAccepted = true;
@@ -5419,10 +5583,10 @@ async function apiOwned(req, res) {
     res.on('error', cleanup);
     return;
   }
-  const controlMatch=/^\/v1\/jobs\/([^/]+)\/nodes\/([^/]+)\/(handoff|loop-complete|complete)$/.exec(pathname);
+  const controlMatch=/^\/v1\/jobs\/([^/]+)\/nodes\/([^/]+)\/(handoff|loop-complete|complete|before-run-decision)$/.exec(pathname);
   if(req.method === 'POST' && controlMatch) {
     let jobId,nodeId;try{jobId=decodeURIComponent(controlMatch[1]);nodeId=decodeURIComponent(controlMatch[2]);}catch{return send(res,400,{error:'Invalid URL parameters.'});}
-    const result=acceptWorkerControl(jobId,nodeId,await readJson(req),controlMatch[3] === 'loop-complete' ? 'complete':controlMatch[3] === 'complete' ? 'finish':'handoff');
+    const result=acceptWorkerControl(jobId,nodeId,await readJson(req),controlMatch[3] === 'before-run-decision' ? 'before-run' : controlMatch[3] === 'loop-complete' ? 'complete':controlMatch[3] === 'complete' ? 'finish':'handoff');
     const {status,...body}=result;return send(res,status,body);
   }
   const eventsMatch = /^\/v1\/jobs\/([^/]+)\/events$/.exec(pathname);

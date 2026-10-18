@@ -71,7 +71,7 @@ function brief(workflow, { detail = false, defaultId } = {}) {
   const byId = new Map((workflow.nodes || []).map((node) => [node.id, node]));
   const loop = (workflow.edges || []).find((edge) => edge.kind === 'loop');
   const missing = workflow.missing_models
-    || [...(workflow.nodes || []), ...(workflow.after_run || [])].filter((node) => !node.model).map((node) => node.id);
+    || [...(workflow.nodes || []), ...(workflow.after_run || []), ...(workflow.before_run ? [workflow.before_run] : [])].filter((node) => !node.model).map((node) => node.id);
   return {
     id: workflow.id, name: workflow.name, version: workflow.version,
     ...(defaultId !== undefined ? { default: workflow.id === defaultId } : {}),
@@ -80,6 +80,7 @@ function brief(workflow, { detail = false, defaultId } = {}) {
       from: loop.source, to: loop.target, max_passes: loop.max_passes ?? 3,
       ...(detail ? { criteria: loop.criteria, acceptance_checks: loop.acceptance_checks || [] } : { checks: (loop.acceptance_checks || []).length }),
     } : null,
+    before_run: workflow.before_run ? worker(workflow.before_run) : null,
     after_run: (workflow.after_run || []).map(worker),
     missing_models: missing,
     ...(workflow.unknown_models?.length ? { unknown_models: workflow.unknown_models } : {}),
@@ -136,7 +137,7 @@ export async function configCommand(command, args, { request, resolveWorkflow, r
     if (keptLoop) edges.push(keptLoop);
     const byId = new Map(workflow.nodes.map((node) => [node.id, node]));
     const body = {
-      workflow: { id: workflow.id, name: workflow.name, nodes: order.map((id) => byId.get(id)), edges, after_run: workflow.after_run || [] },
+      workflow: { id: workflow.id, name: workflow.name, nodes: order.map((id) => byId.get(id)), edges, before_run: workflow.before_run ?? null, after_run: workflow.after_run || [] },
       expected_version: workflow.version,
     };
     const data = await request(`/v1/workflows/${enc(workflow.id)}`, json(body, 'PUT'));
@@ -146,8 +147,9 @@ export async function configCommand(command, args, { request, resolveWorkflow, r
   const findWorker = (workflow, id) => {
     const chain = (workflow.nodes || []).find((node) => node.id === id);
     const after = (workflow.after_run || []).find((node) => node.id === id);
-    if (!chain && !after) fail(`Workflow '${workflow.name}' has no worker '${id}'. Workers: ${[...(workflow.nodes || []), ...(workflow.after_run || [])].map((node) => node.id).join(', ') || 'none'}.`);
-    return { node: chain || after, afterRun: !chain };
+    const before = workflow.before_run?.id === id ? workflow.before_run : null;
+    if (!chain && !after && !before) fail(`Workflow '${workflow.name}' has no worker '${id}'. Workers: ${[...(workflow.nodes || []), ...(workflow.after_run || []), ...(workflow.before_run ? [workflow.before_run] : [])].map((node) => node.id).join(', ') || 'none'}.`);
+    return { node: chain || after || before, afterRun: Boolean(after), beforeRun: Boolean(before) };
   };
 
   if (command === 'agents' && args.length === 0) {
@@ -252,18 +254,24 @@ export async function configCommand(command, args, { request, resolveWorkflow, r
   if (action === 'preview' && rest.length === 2) {
     const { workflow } = await load(rest[0]);
     const { afterRun } = findWorker(workflow, rest[1]);
-    if (afterRun) fail('Preview covers chain workers only.');
+    if (afterRun) fail('Preview covers chain and before-run workers only.');
     const data = await request('/v1/workflows/preview', json({ workflow, node_id: rest[1] }));
     process.stdout.write(`${data.prompt}\n`);
     return true;
   }
   if (action === 'add') {
-    const { positional, flags } = parseArgs(rest, { '--id': 'value', '--name': 'value', '--after': 'value', '--first': 'bool', '--model': 'value', '--interval': 'value' });
-    if (positional.length !== 2 || (flags.after && flags.first)) return false;
+    const { positional, flags } = parseArgs(rest, { '--id': 'value', '--name': 'value', '--after': 'value', '--first': 'bool', '--model': 'value', '--interval': 'value', '--before-run': 'bool', '--instructions-file': 'value' });
+    if ((positional.length !== 2 && !(flags.beforeRun && positional.length === 1)) || (flags.after && flags.first)) return false;
     const { workflow } = await load(positional[0]);
     const choice = flags.model ? await parseModel(flags.model) : null;
-    const { agent, worker } = await request(`/v1/catalog/agents/${enc(positional[1])}${choice ? `?type=${enc(choice.type)}` : ''}`);
-    const taken = new Set([...workflow.nodes, ...workflow.after_run].map((node) => node.id));
+    if (flags.beforeRun && workflow.before_run) fail('This workflow already has a before-run agent. Edit or remove it first.');
+    if (flags.beforeRun && (flags.after || flags.first || flags.interval !== undefined)) fail('Before-run agents have no chain position or interval.');
+    if (flags.instructionsFile && !flags.beforeRun) fail('--instructions-file on add requires --before-run.');
+    const { agent, worker } = positional[1]
+      ? await request(`/v1/catalog/agents/${enc(positional[1])}${choice ? `?type=${enc(choice.type)}` : ''}`)
+      : { agent: { id: 'before-run', name: 'Before-run' }, worker: { type: choice?.type || (await adapterList())[0].id, model: '', instructions: '', skills: [] } };
+    if (flags.instructionsFile) worker.instructions = await readText(flags.instructionsFile, 'instructions');
+    const taken = new Set([...workflow.nodes, ...workflow.after_run, ...(workflow.before_run ? [workflow.before_run] : [])].map((node) => node.id));
     let id = flags.id || agent.id;
     if (!WORKER_ID.test(id)) fail(`Worker ID '${id}' may contain only letters, numbers, underscores and hyphens.`);
     if (flags.id && taken.has(id)) fail(`Workflow '${workflow.name}' already has a worker '${id}'.`);
@@ -271,7 +279,10 @@ export async function configCommand(command, args, { request, resolveWorkflow, r
     Object.assign(worker, { id, name: flags.name || (id === agent.id ? agent.name : `${agent.name} ${id.slice(agent.id.length + 1)}`) });
     if (choice) applyModel(worker, choice);
     const order = chainOrder(workflow);
-    if (agent.placement === 'after-run') {
+    if (flags.beforeRun) {
+      const { interval, position, context_sources, handoff_enabled, ...config } = worker;
+      workflow.before_run = config;
+    } else if (agent.placement === 'after-run') {
       if (flags.after || flags.first) fail(`'${agent.name}' is an after-run agent; it has no position in the chain.`);
       if (flags.interval !== undefined) worker.interval = Number(flags.interval);
       workflow.after_run = [...workflow.after_run, { ...worker, position: { x: 140 + workflow.after_run.length * 380, y: 420 } }];
@@ -290,9 +301,10 @@ export async function configCommand(command, args, { request, resolveWorkflow, r
   }
   if (action === 'remove' && rest.length === 2) {
     const { workflow } = await load(rest[0]);
-    const { afterRun } = findWorker(workflow, rest[1]);
+    const { afterRun, beforeRun } = findWorker(workflow, rest[1]);
     const notes = [];
-    if (afterRun) workflow.after_run = workflow.after_run.filter((node) => node.id !== rest[1]);
+    if (beforeRun) workflow.before_run = null;
+    else if (afterRun) workflow.after_run = workflow.after_run.filter((node) => node.id !== rest[1]);
     else {
       workflow.nodes = workflow.nodes.filter((node) => node.id !== rest[1]);
       for (const node of workflow.nodes) {
@@ -308,7 +320,8 @@ export async function configCommand(command, args, { request, resolveWorkflow, r
     const { positional, flags } = parseArgs(rest, { '--after': 'value', '--first': 'bool' });
     if (positional.length !== 2 || Boolean(flags.after) === Boolean(flags.first)) return false;
     const { workflow } = await load(positional[0]);
-    if (findWorker(workflow, positional[1]).afterRun) fail('After-run workers have no position in the chain.');
+    const placement = findWorker(workflow, positional[1]);
+    if (placement.afterRun || placement.beforeRun) fail('Only chain workers have a position in the chain.');
     const order = chainOrder(workflow).filter((id) => id !== positional[1]);
     const index = flags.first ? 0 : order.indexOf(flags.after) + 1;
     if (!flags.first && index === 0) fail(`Workflow '${workflow.name}' has no chain worker '${flags.after}'.`);
@@ -319,7 +332,7 @@ export async function configCommand(command, args, { request, resolveWorkflow, r
     const { positional, flags } = parseArgs(rest, { '--agent': 'value', '--instructions-file': 'value', '--handoff-file': 'value', '--ending-file': 'value' });
     if (positional.length < 2) return false;
     const { workflow } = await load(positional[0]);
-    const { node, afterRun } = findWorker(workflow, positional[1]);
+    const { node, afterRun, beforeRun } = findWorker(workflow, positional[1]);
     const changes = positional.slice(2);
     if (!changes.length && !Object.keys(flags).length) fail('Nothing to set. Give key=value pairs or --agent/--instructions-file/--handoff-file/--ending-file.');
     if (flags.agent) {
@@ -341,9 +354,10 @@ export async function configCommand(command, args, { request, resolveWorkflow, r
       } else if (key === 'adapter') { await adapterMeta(value); Object.assign(node, { type: value, model: '', effort: '', variant: '' }); }
       else if (key === 'effort' || key === 'variant' || key === 'name') node[key] = value;
       else if (key === 'handoff') {
+        if (beforeRun) fail('Before-run agents always require a report.');
         if (!['on', 'off'].includes(value)) fail('handoff must be on or off.');
         node.handoff_enabled = value === 'on';
-      } else if (key === 'context') node.context_sources = list(value);
+      } else if (key === 'context') { if (beforeRun) fail('Before-run agents have no upstream context.'); node.context_sources = list(value); }
       else if (key === 'skills') node.skills = list(value);
       else if (key === 'interval') {
         if (!afterRun) fail('interval applies to after-run workers only.');

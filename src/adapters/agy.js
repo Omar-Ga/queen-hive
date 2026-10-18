@@ -263,7 +263,7 @@ export async function runAgyWorker(ctx) {
   if (!raw.structured_output && typeof raw.response === 'string') {
     try { candidate = JSON.parse(raw.response); } catch { /* CLI reports can accompany ordinary prose. */ }
   }
-  const result = resolveWorkerCompletion(candidate, ctx.getRecordedResult);
+  const result = resolveWorkerCompletion(candidate, ctx.getRecordedResult, ctx.completionMode);
   if (!result || !['completed', 'blocked'].includes(result.status) || typeof result.result !== 'string' || !result.result.trim()) {
     throw new Error('AGY final result did not match the worker result contract.');
   }

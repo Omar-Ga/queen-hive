@@ -134,7 +134,7 @@ function codexToolDetails(item) {
 
 const CODEX_TOOL_ITEMS = new Set(['command_execution', 'file_change', 'mcp_tool_call', 'web_search']);
 
-export function runCodex({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, stderrPath }) {
+export function runCodex({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath }) {
   return new Promise((resolve, reject) => {
     let child;
     const reasoningEffort = String(effort || CODEX_DEFAULT_EFFORT).trim().toLowerCase() || CODEX_DEFAULT_EFFORT;
@@ -239,7 +239,7 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
       let candidate;
       try { candidate = finalText === null ? undefined : JSON.parse(finalText); } catch { /* CLI submission owns the report. */ }
       let result;
-      try { result = resolveWorkerCompletion(candidate, getRecordedResult); }
+      try { result = resolveWorkerCompletion(candidate, getRecordedResult, completionMode); }
       catch (error) { return reject(error); }
       if (finalText === null && !result) return reject(new Error('Codex did not emit a final assistant result.'));
       if (!result || !['completed', 'blocked'].includes(result.status) || typeof result.result !== 'string' || !result.result.trim()) {

@@ -107,14 +107,15 @@ export function toDraftAfterRun(entry) {
 }
 
 // Stable signature of the editable canvas state for dirty comparison.
-export function draftSignature(name, nodes, edges, afterRun = null) {
+export function draftSignature(name, nodes, edges, afterRun = null, beforeRun = undefined) {
+  const before = beforeRun === undefined ? {} : { before_run: toDraftBeforeRun(beforeRun) };
   const draftNodes = (Array.isArray(nodes) ? nodes : []).map(toDraftNode).sort(byId);
   const draftEdges = (Array.isArray(edges) ? edges : []).map(toDraftEdge).sort(byId);
   if (afterRun === null || afterRun === undefined) {
-    return JSON.stringify({ name: str(name).trim(), nodes: draftNodes, edges: draftEdges });
+    return JSON.stringify({ ...before, name: str(name).trim(), nodes: draftNodes, edges: draftEdges });
   }
   const draftAfter = (Array.isArray(afterRun) ? afterRun : []).map(toDraftAfterRun).sort(byId);
-  return JSON.stringify({ name: str(name).trim(), nodes: draftNodes, edges: draftEdges, after_run: draftAfter });
+  return JSON.stringify({ ...before, name: str(name).trim(), nodes: draftNodes, edges: draftEdges, after_run: draftAfter });
 }
 
 function savedNodeShape(node) {
@@ -139,7 +140,7 @@ function savedNodeShape(node) {
 }
 
 // True when the canvas draft differs from the last-saved workflow definition.
-export function isWorkflowDirty(savedWorkflow, draftName, draftNodes, draftEdges, draftAfterRun = null) {
+export function isWorkflowDirty(savedWorkflow, draftName, draftNodes, draftEdges, draftAfterRun = null, draftBeforeRun = undefined) {
   if (!savedWorkflow) return false;
   const savedNodes = (Array.isArray(savedWorkflow.nodes) ? savedWorkflow.nodes : [])
     .map(savedNodeShape)
@@ -149,11 +150,12 @@ export function isWorkflowDirty(savedWorkflow, draftName, draftNodes, draftEdges
     .sort(byId);
   if (draftAfterRun === null || draftAfterRun === undefined) {
     const savedKey = JSON.stringify({
+      ...(draftBeforeRun === undefined ? {} : { before_run: toDraftBeforeRun(savedWorkflow.before_run) }),
       name: str(savedWorkflow.name).trim(),
       nodes: savedNodes,
       edges: savedEdges,
     });
-    return savedKey !== draftSignature(draftName, draftNodes, draftEdges);
+    return savedKey !== draftSignature(draftName, draftNodes, draftEdges, draftAfterRun, draftBeforeRun);
   }
   const savedAfter = (Array.isArray(savedWorkflow.after_run) ? savedWorkflow.after_run : [])
     .map((n) => ({
@@ -172,12 +174,13 @@ export function isWorkflowDirty(savedWorkflow, draftName, draftNodes, draftEdges
     }))
     .sort(byId);
   const savedKey = JSON.stringify({
+    ...(draftBeforeRun === undefined ? {} : { before_run: toDraftBeforeRun(savedWorkflow.before_run) }),
     name: str(savedWorkflow.name).trim(),
     nodes: savedNodes,
     edges: savedEdges,
     after_run: savedAfter,
   });
-  return savedKey !== draftSignature(draftName, draftNodes, draftEdges, draftAfterRun);
+  return savedKey !== draftSignature(draftName, draftNodes, draftEdges, draftAfterRun, draftBeforeRun);
 }
 
 // True when a job's live status belongs on the given workflow tab.
@@ -257,4 +260,10 @@ export function validateLoopAndContext(nodes, edges) {
     }
   }
   return null;
+}
+
+export function toDraftBeforeRun(worker) {
+  if (!worker) return null;
+  const { interval, handoff_enabled, ...fields } = toDraftAfterRun(worker);
+  return fields;
 }

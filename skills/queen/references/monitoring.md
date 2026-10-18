@@ -22,6 +22,7 @@ in the job folder.
 The job folder holds everything, as files you can read selectively:
 
 ```
+<workspace_path>/snapshot/workflow.json                  frozen configuration
 <workspace_path>/snapshot/work-order.md
 <workspace_path>/executions/<execution-id>/prompt.md     what the worker was told
 <workspace_path>/executions/<execution-id>/result.md     its report
@@ -47,11 +48,12 @@ or `events` only when the user asks how it is going, or monitoring itself fails.
 | Status | Meaning | What to do |
 |---|---|---|
 | `succeeded` | The chain finished, the loop (if any) was accepted, and checks passed | Read the evaluator's evidence, then report |
+| `stopped` | The before-run agent explicitly chose STOP; the workflow never started | Return its report from `result` / `before_run`; do not resume automatically |
 | `failed` | A worker, the loop or a check stopped the job | Read `error`; see below |
 | `canceled` | Someone canceled it | Partial edits may remain in the target |
 | `interrupted` | The service restarted mid-job | A worker may have edited files. Inspect the target before resubmitting |
 
-A job never restarts itself after `failed`, `canceled` or `interrupted`.
+A job never restarts itself after `stopped`, `failed`, `canceled` or `interrupted`.
 Resubmitting is a new job with a new submission ID, and the target may already
 hold partial changes: say so in the new work order, or clean up first.
 
@@ -70,7 +72,11 @@ hold partial changes: say so in the new work order, or clean up first.
 | `Loop acceptance checks are unknown` | A loop check could not be evaluated | See `checks.md`; often a git check outside a repository |
 | `Required acceptance checks failed` | Submission checks failed after the chain finished | `queenctl acceptance <job-id>` |
 
-The service already retries what is safe to retry: a worker whose process
+Before-run agents have one attempt, with no automatic rerun or decision reminder.
+A failed execution cannot apply a staged CONTINUE. Their reports and paths appear
+in `before_run` and execution history; STOP is distinct from an execution error.
+
+The service already retries what is safe to retry: a chain worker whose process
 crashed or stalled is rerun once in the same execution, and a worker that
 finished without delivering its report is reminded once. `node.retried` and
 `node.nudged` in `queenctl events` show when that happened. You do not need to

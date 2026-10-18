@@ -49,6 +49,45 @@ Run `queenctl submit` from the intended project directory. It resolves and sends
 
 For a production build, run `npm run build` followed by `npm start`; the same service then serves the built UI and API.
 
+## Optional before-run agent
+
+Each workflow can have one before-run agent, configured in the **Before-run**
+tab or through the CLI. It receives the unchanged work order first and has a
+frozen workflow configuration file available for context. Its purpose and
+behavior come entirely from your instructions and assigned skills.
+
+```sh
+queenctl workflow add "My workflow" --before-run --id gate \
+  --model codex:gpt-6-luna@medium --instructions-file ./before-run.md
+queenctl workflow set "My workflow" gate skills=skill-a,skill-b
+queenctl workflow preview "My workflow" gate
+queenctl workflow remove "My workflow" gate
+```
+
+The agent explicitly submits one decision with a report:
+
+```sh
+queenctl before-run continue "<report>"
+queenctl before-run continue -f <report-file>
+queenctl before-run stop "<report>"
+queenctl before-run stop -f <report-file>
+```
+
+Both commands use the injected job, worker and execution IDs and support the
+usual scope flags and idempotent submission IDs. Reports must contain 1–20,000
+characters. A receipt records a pending decision; only successful execution
+applies it. Final assistant text and JSON cannot make or override the decision.
+
+CONTINUE delivers the handoff to the first workflow worker, then the existing
+workflow runs normally. STOP returns the report with job status `stopped` and
+starts no workflow workers. `wait` and `status` return the report; only
+`succeeded` exits zero. A missing decision or execution failure fails the job.
+Before-run executions have no automatic rerun or decision reminder.
+
+Queen injects only the position, command contract and execution context. It
+supplies no checking criteria, task, file-editing policy, or default report
+instructions. Workflows without this agent run as before.
+
 ## Repair loops and shared context
 
 Connect a later worker back to an earlier worker in the forward chain. The curved connector's **+** opens acceptance criteria, total-pass limit (default **3**, including the first pass), and optional machine checks. One loop is supported. Workers before the loop run once; workers inside it repeat using their own native sessions; workers after it start only after acceptance. Missing sessions, unavailable verification, and exhausted passes stop visibly with retained findings.
@@ -61,6 +100,7 @@ Every job has a durable shared workspace under `QUEEN_DATA_DIR/jobs/<job-id>`:
 
 ```text
 snapshot/work-order.md
+snapshot/workflow.json
 snapshot/workers/...
 snapshot/skills/...
 executions/<execution-id>/prompt.md

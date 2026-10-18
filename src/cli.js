@@ -15,7 +15,7 @@ const baseUrl = (process.env.QUEEN_URL || `http://127.0.0.1:${process.env.QUEEN_
 const dataDir = path.resolve(process.env.QUEEN_DATA_DIR || defaultDataDir());
 const [command, ...args] = process.argv.slice(2);
 
-const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'canceled', 'interrupted']);
+const TERMINAL_STATUSES = new Set(['succeeded', 'stopped', 'failed', 'canceled', 'interrupted']);
 
 function usage() {
   process.stderr.write(
@@ -57,7 +57,10 @@ function usage() {
     '  queenctl complete -f <file> [--blocked] [scope flags]\n' +
     '  queenctl handoff -f <file> [--job <id>] [--node <id>] [--execution <id>] [--submission-id <id>]\n' +
     '  queenctl loop complete "<evidence>" [--job <id>] [--node <id>] [--execution <id>] [--submission-id <id>]\n' +
-    '  queenctl loop complete -f <file> [scope flags]\n'
+    '  queenctl loop complete -f <file> [scope flags]\n' +
+    '  queenctl before-run continue|stop <report> [scope flags]\n' +
+    '  queenctl before-run continue|stop -f <file> [scope flags]\n' +
+    '  queenctl workflow add <workflow> --before-run [--id <id>] [--name <name>] [--model <adapter>:<model>[@<level>]] --instructions-file <file>\n'
   );
   process.exit(2);
 }
@@ -125,6 +128,7 @@ function printFinal(job, { compact = false } = {}) {
       project_root: job.project_root, workspace_path: job.workspace_path,
       acceptance_status: job.acceptance_status,
       ...(job.loop ? { loop: { status: job.loop.status, pass: job.loop.pass, max_passes: job.loop.max_passes } } : {}),
+      ...(job.before_run ? { before_run: { ...job.before_run, result: brief(job.before_run.result), staged_report: brief(job.before_run.staged_report), handoff: undefined } } : {}),
       ...(job.after_run_warnings?.length ? { after_run_warning_count: job.after_run_warnings.length } : {}),
       ...(last ? { final_execution: { execution_id: last.execution_id, node_id: last.node_id,
         status: last.status, paths: last.paths } } : {}),
@@ -138,6 +142,7 @@ function printFinal(job, { compact = false } = {}) {
     status: job.status,
     work_order: job.work_order,
     ...(job.handoff ? { handoff: job.handoff } : {}),
+    ...(job.before_run ? { before_run: job.before_run } : {}),
     ...(Array.isArray(job.node_runs) ? { node_runs: job.node_runs } : {}),
     ...(Array.isArray(job.after_run_runs) ? { after_run_runs: job.after_run_runs } : {}),
     ...(Array.isArray(job.after_run_warnings) && job.after_run_warnings.length > 0 ? { after_run_warnings: job.after_run_warnings } : {}),
@@ -302,11 +307,13 @@ try {
     if (!jobId || args.length !== (command === 'execution' ? 2 : 1) || (command === 'execution' && !executionId)) usage();
     const route = `/v1/jobs/${encodeURIComponent(jobId)}/executions${executionId ? `/${encodeURIComponent(executionId)}` : ''}`;
     process.stdout.write(`${JSON.stringify(await request(route))}\n`);
-  } else if (command === 'handoff' || command === 'complete' || (command === 'loop' && args[0] === 'complete')) {
+  } else if (command === 'handoff' || command === 'complete' || (command === 'loop' && args[0] === 'complete') || command === 'before-run') {
+    const beforeRun = command === 'before-run';
+    if (beforeRun && !['continue', 'stop'].includes(args[0])) usage();
     const complete = command === 'loop';
     const finish = command === 'complete';
     let blocked = false;
-    const controlArgs = complete ? args.slice(1) : args;
+    const controlArgs = complete || beforeRun ? args.slice(1) : args;
     let text = '';
     let jobId = process.env.QUEEN_JOB_ID;
     let nodeId = process.env.QUEEN_NODE_ID;
@@ -356,13 +363,14 @@ try {
     if (text.length > 20_000) {
       throw new Error('Control text exceeds the 20,000 character limit.');
     }
-    if ((complete || finish) && !executionId) throw new Error('Completion requires QUEEN_EXECUTION_ID or --execution <id>.');
+    if ((complete || finish || beforeRun) && !executionId) throw new Error('Completion requires QUEEN_EXECUTION_ID or --execution <id>.');
 
     const body = { submission_id: submissionId, ...(executionId ? { execution_id: executionId } : {}),
-      [complete ? 'evidence' : finish ? 'result' : 'handoff']: text.trim(),
+      [beforeRun ? 'report' : complete ? 'evidence' : finish ? 'result' : 'handoff']: text.trim(),
+      ...(beforeRun ? { decision: args[0] } : {}),
       ...(finish ? { status: blocked ? 'blocked' : 'completed' } : {}) };
     process.stderr.write(`Control submission ID ${submissionId}\n`);
-    const receipt = await request(`/v1/jobs/${encodeURIComponent(jobId)}/nodes/${encodeURIComponent(nodeId)}/${complete ? 'loop-complete' : finish ? 'complete' : 'handoff'}`, {
+    const receipt = await request(`/v1/jobs/${encodeURIComponent(jobId)}/nodes/${encodeURIComponent(nodeId)}/${beforeRun ? 'before-run-decision' : complete ? 'loop-complete' : finish ? 'complete' : 'handoff'}`, {
       method: 'POST',
       idempotent: Boolean(executionId),
       validateBody: (receipt) => receipt?.ok === true && receipt.job_id === jobId && receipt.node_id === nodeId
@@ -372,7 +380,7 @@ try {
       body: JSON.stringify(body),
     });
 
-    process.stderr.write(`${complete ? 'Loop completion' : finish ? 'Worker completion' : 'Handoff'} delivered for node '${nodeId}' in job '${jobId}'.\n`);
+    process.stderr.write(`${beforeRun ? 'Before-run decision recorded (pending execution success)' : complete ? 'Loop completion' : finish ? 'Worker completion' : 'Handoff'} delivered for node '${nodeId}' in job '${jobId}'.\n`);
     process.stdout.write(`${JSON.stringify(receipt)}\n`);
   } else {
     usage();

@@ -236,7 +236,7 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
     const icon =
       status === 'succeeded' ? (
         <FiCheckCircle />
-      ) : status === 'failed' || status === 'canceled' || status === 'interrupted' ? (
+      ) : status === 'stopped' || status === 'failed' || status === 'canceled' || status === 'interrupted' ? (
         <FiXCircle />
       ) : status === 'running' ? (
         <span className="spinner-dot" />
@@ -262,7 +262,7 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
           <div className="inspector-header"><h3>Recent runs <span className="muted">{jobs.length}</span></h3></div>
           <div className="run-list-tools"><input aria-label="Search runs" placeholder="Search runs…" value={search} onChange={(event) => setSearch(event.target.value)} />
             <select aria-label="Filter runs by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
-              <option value="all">All statuses</option>{['running', 'queued', 'succeeded', 'failed', 'canceled', 'interrupted'].map((status) => <option key={status} value={status}>{status[0].toUpperCase() + status.slice(1)}</option>)}
+              <option value="all">All statuses</option>{['running', 'queued', 'succeeded', 'stopped', 'failed', 'canceled', 'interrupted'].map((status) => <option key={status} value={status}>{status[0].toUpperCase() + status.slice(1)}</option>)}
             </select>
           </div>
           {filteredJobs.length === 0 ? (
@@ -352,6 +352,13 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
 
             </div>
             <div hidden={tab !== 'overview'} className="run-section">
+            {activeJobData.before_run && <div className="result-block">
+              <h3>Before-run agent</h3>
+              <p>{activeJobData.before_run.name} · {activeJobData.before_run.status}{activeJobData.before_run.decision ? ` · ${activeJobData.before_run.decision.toUpperCase()}` : activeJobData.before_run.staged_decision ? ` · ${activeJobData.before_run.staged_decision.toUpperCase()} recorded, not applied` : ''}</p>
+              {(activeJobData.before_run.result || activeJobData.before_run.staged_report) && <pre className="output-box">{activeJobData.before_run.result || activeJobData.before_run.staged_report}</pre>}
+              {activeJobData.before_run.error && <p className="text-danger">{activeJobData.before_run.error}</p>}
+              {activeJobData.before_run.paths && <details><summary>Report and execution paths</summary><pre className="output-box">{JSON.stringify(activeJobData.before_run.paths, null, 2)}</pre></details>}
+            </div>}
             {activeJobData.loop && <div className="result-block">
               <h3>Repair loop</h3>
               <p>Pass {activeJobData.loop.pass ?? 1} / {activeJobData.loop.max_passes ?? 3} · {activeJobData.loop.status || activeJobData.status}</p>
@@ -368,7 +375,7 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
             {!!activeJobData.executions?.length && <div className="result-block">
               <h3>Worker executions</h3>
               <div className="chain-node-list">{activeJobData.executions.map((execution) => <button type="button" className="btn-secondary execution-history-row" key={execution.execution_id} aria-pressed={selectedExecutionId === execution.execution_id} onClick={() => setSelectedExecutionId(execution.execution_id)}>
-                {execution.name || nodeName(execution.node_id)} · pass {execution.pass} · {execution.status}<span className="text-xs muted">{execution.execution_id}</span>
+                {execution.name || nodeName(execution.node_id)}{execution.placement === 'before-run' ? ' · Before-run' : ''} · pass {execution.pass} · {execution.status}<span className="text-xs muted">{execution.execution_id}</span>
               </button>)}</div>
               {executionError && <p role="alert" className="text-danger">{executionError}</p>}
               {executionDetail && <div className="execution-detail">
@@ -526,6 +533,7 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
                         </div>
                       )}
 
+                      {nr.reason && <p className="muted">{nr.reason}</p>}
                       {nr.handoff && (
                         <details className="chain-node-handoff" open>
                           <summary><strong>Handoff to next worker:</strong></summary>

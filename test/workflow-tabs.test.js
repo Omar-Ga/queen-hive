@@ -22,6 +22,17 @@ const workflows = [
   { id: 'wf-b', name: 'Beta' },
 ];
 
+it('before-run edits participate in dirty guards and ignore execution overlays', () => {
+  const before = { id: 'gate', name: 'Gate', type: 'codex', model: 'custom', instructions: 'USER PURPOSE', skills: ['one'] };
+  const saved = { name: 'Workflow', nodes: [], edges: [], after_run: [], before_run: before };
+  assert.equal(isWorkflowDirty(saved, saved.name, [], [], [], before), false);
+  assert.equal(isWorkflowDirty(saved, saved.name, [], [], [], { ...before, instructions: 'CHANGED' }), true);
+  assert.equal(isWorkflowDirty(saved, saved.name, [], [], [], null), true);
+  assert.equal(isWorkflowDirty(saved, saved.name, [], [], null, before), false);
+  assert.equal(isWorkflowDirty(saved, saved.name, [], [], null, null), true);
+  assert.equal(draftSignature(saved.name, [], [], [], before), draftSignature(saved.name, [], [], [], { ...before, status: 'running', result: 'REPORT' }));
+});
+
 describe('resolveSelectedWorkflowId', () => {
   it('prefers the saved selection when it still exists', () => {
     assert.equal(resolveSelectedWorkflowId('wf-b', workflows, 'wf-a'), 'wf-b');
