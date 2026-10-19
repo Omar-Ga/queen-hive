@@ -88,6 +88,35 @@ test('CLI handoff and loop completion bind receipts to the injected execution', 
   ]);
 });
 
+test('CLI before-run decisions bind inline/file reports and enforce execution scope', async t => {
+  const fx = await fixture(t, request => ({ body: { ok: true, job_id: 'job-1', node_id: 'gate', ...request.body } }));
+  const env = { QUEEN_JOB_ID: 'job-1', QUEEN_NODE_ID: 'gate', QUEEN_EXECUTION_ID: 'gate-execution' };
+  const continued = await fx.run(['before-run', 'continue', 'CUSTOM REPORT', '--submission-id', 'continue-id'], env);
+  assert.equal(continued.code, 0, continued.stderr);
+  const report = path.join(fx.root, 'stop.md'); await writeFile(report, 'CUSTOM STOP REPORT');
+  const stopped = await fx.run(['before-run', 'stop', '-f', report, '--submission-id', 'stop-id'], env);
+  assert.equal(stopped.code, 0, stopped.stderr);
+  assert.deepEqual(fx.requests.map(r => r.body), [
+    { submission_id: 'continue-id', execution_id: 'gate-execution', report: 'CUSTOM REPORT', decision: 'continue' },
+    { submission_id: 'stop-id', execution_id: 'gate-execution', report: 'CUSTOM STOP REPORT', decision: 'stop' },
+  ]);
+  assert.ok(fx.requests.every(r => r.route === '/v1/jobs/job-1/nodes/gate/before-run-decision'));
+  assert.equal((await fx.run(['before-run', 'continue', 'Report'], { ...env, QUEEN_EXECUTION_ID: '' })).code, 1);
+  assert.equal((await fx.run(['before-run', 'yes', 'Report'], env)).code, 2);
+  assert.equal((await fx.run(['before-run', 'continue', ' '], env)).code, 1);
+  assert.equal((await fx.run(['before-run', 'stop', 'x'.repeat(20001)], env)).code, 1);
+  assert.equal(fx.requests.length, 2);
+});
+
+test('CLI wait and status return stopped reports with a nonzero exit', async t => {
+  const fx = await fixture(t, () => ({ body: { job_id: 'job-1', status: 'stopped', result: 'USER REPORT', error: null,
+    before_run: { status: 'succeeded', decision: 'stop', result: 'USER REPORT', paths: { result: '/report.md' } } } }));
+  for (const args of [['wait', 'job-1'], ['wait', 'job-1', '--quiet'], ['status', 'job-1']]) {
+    const r = await fx.run(args); assert.equal(r.code, 1); const job = JSON.parse(r.stdout);
+    assert.equal(job.status, 'stopped'); assert.equal(job.result, 'USER REPORT'); assert.equal(job.before_run.decision, 'stop');
+  }
+});
+
 test('CLI never reports acceptance or control delivery for an invalid successful receipt', async (t) => {
   const fx = await fixture(t, () => ({ body: {} }));
   const work = path.join(fx.root, 'work-order.md');

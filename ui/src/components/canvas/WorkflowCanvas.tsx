@@ -18,6 +18,7 @@ import {
 } from '@xyflow/react';
 import { FiAlertCircle, FiChevronDown, FiMoreHorizontal, FiSidebar, FiCheck, FiCopy, FiClock, FiCpu, FiEdit2, FiFileText, FiFolder, FiPlus, FiSave, FiStar, FiTrash2, FiX } from 'react-icons/fi';
 import { WorkerNode } from './WorkerNode';
+import { BeforeRunEditor } from './BeforeRunEditor';
 import { FALLBACK_ADAPTERS, adapterLabel, adapterOptionLabel, useAdapters } from '../../state/adapters';
 import { LibraryDialog, type CatalogWorker, type CatalogWorkflowDraft } from './LibraryDialog';
 import { ExpandableTextarea, InspectorFields, ModalBackdrop, ResizablePanel, Tabs, useLayout, useWorkspacePanels } from '../layout/Workspace';
@@ -179,10 +180,13 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   }, [flow, workflow?.id, nodes.length, workspaceWidth, sizing.workers.width, sizing.inspector.width, sizing.inspector.overlay, sizing.workers.overlay, preferences.workers.collapsed, preferences.inspector.collapsed]);
   const [workflowName, setWorkflowName] = useState('Workflow');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [beforeRun, setBeforeRun] = useState<WorkerNodeConfig | null>(null);
   const [afterRun, setAfterRun] = useState<AfterRunWorkerConfig[]>([]);
   // Current lists for callbacks that pick a free worker ID.
   const nodesRef = useRef(nodes);
   nodesRef.current = nodes;
+  const beforeRunRef = useRef(beforeRun);
+  beforeRunRef.current = beforeRun;
   const afterRunRef = useRef(afterRun);
   afterRunRef.current = afterRun;
   const edgesRef = useRef(edges);
@@ -209,10 +213,10 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   const [promptPreview, setPromptPreview] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const previewRequestRef = useRef(0);
-  useEffect(() => { previewRequestRef.current++; setPromptPreview(null); setPreviewLoading(false); }, [selectedId]);
+  useEffect(() => { previewRequestRef.current++; setPromptPreview(null); setPreviewLoading(false); }, [selectedId, workerListTab]);
   const loopDialogRef = useRef<HTMLElement>(null);
-  const draftRef = useRef<{ name: string; nodes: Node<WorkerNodeData>[]; edges: Edge[]; afterRun: AfterRunWorkerConfig[] }>({ name: '', nodes: [], edges: [], afterRun: [] });
-  draftRef.current = { name: workflowName, nodes, edges, afterRun };
+  const draftRef = useRef<{ name: string; nodes: Node<WorkerNodeData>[]; edges: Edge[]; afterRun: AfterRunWorkerConfig[]; beforeRun: WorkerNodeConfig | null }>({ beforeRun: null, name: '', nodes: [], edges: [], afterRun: [] });
+  draftRef.current = { name: workflowName, nodes, edges, afterRun, beforeRun };
 
   // Live status belongs to exactly one tab: a job animates only the workflow
   // whose frozen workflow_id matches (legacy jobs without one animate the
@@ -225,8 +229,8 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   }, [activeJobData, workflow, defaultWorkflowId]);
 
   const draftKey = useMemo(
-    () => draftSignature(workflowName, nodes, edges, afterRun),
-    [workflowName, nodes, edges, afterRun]
+    () => draftSignature(workflowName, nodes, edges, afterRun, beforeRun),
+    [workflowName, nodes, edges, afterRun, beforeRun]
   );
   const isDirty = baselineKey !== null && draftKey !== baselineKey;
   const isDefaultTab = !!workflow && workflow.id === defaultWorkflowId;
@@ -298,7 +302,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
           error: undefined,
           onDelete: removeWorker,
           onRename: startRename,
-          onSelect: (nodeId) => { setSelectedId(nodeId); setSelectedAfterRunId(null); updatePanel('inspector', { collapsed: false }); },
+          onSelect: (nodeId) => { setWorkerListTab('chain'); setSelectedId(nodeId); setSelectedAfterRunId(null); updatePanel('inspector', { collapsed: false }); },
         },
       };
       setSelectedId(newId);
@@ -435,7 +439,10 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
       setImportPath('');
       setShowImportForm(false);
       await fetchWarehouseSkills();
-      if (selectedId && data.skill?.id) {
+      if (workerListTab === 'before' && data.skill?.id) {
+        const skillId = data.skill.id as string;
+        setBeforeRun(current => current && !(current.skills || []).includes(skillId) ? { ...current, skills: [...(current.skills || []), skillId] } : current);
+      } else if (selectedId && data.skill?.id) {
         setNodes((curr) =>
           curr.map((node) => {
             if (node.id !== selectedId) return node;
@@ -467,7 +474,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     } finally {
       setImporting(false);
     }
-  }, [fetchWarehouseSkills, selectedId, selectedAfterRunId, setNodes]);
+  }, [fetchWarehouseSkills, selectedId, selectedAfterRunId, setNodes, workerListTab]);
 
   const handlePickFromFileManager = useCallback(async () => {
     setImporting(true);
@@ -531,7 +538,10 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
       setImportPath('');
       setShowImportForm(false);
       await fetchWarehouseSkills();
-      if (selectedId && data.skill?.id) {
+      if (workerListTab === 'before' && data.skill?.id) {
+        const skillId = data.skill.id as string;
+        setBeforeRun(current => current && !(current.skills || []).includes(skillId) ? { ...current, skills: [...(current.skills || []), skillId] } : current);
+      } else if (selectedId && data.skill?.id) {
         setNodes((curr) =>
           curr.map((node) => {
             if (node.id !== selectedId) return node;
@@ -564,7 +574,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
       setImporting(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
-  }, [fetchWarehouseSkills, selectedId, selectedAfterRunId, setNodes]);
+  }, [fetchWarehouseSkills, selectedId, selectedAfterRunId, setNodes, workerListTab]);
 
   const handleImportSkill = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -579,6 +589,12 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     const chainErr = validateChain(nodes, edges, adapterCatalog);
     if (chainErr) return chainErr;
     const chainIds = new Set(nodes.map((n) => n.id));
+    if (beforeRun) {
+      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(beforeRun.id)) return 'Before-run agent has an invalid ID.';
+      if (chainIds.has(beforeRun.id) || afterRun.some(w => w.id === beforeRun.id)) return 'Before-run agent ID collides with another worker.';
+      if (!beforeRun.name.trim()) return 'Before-run agent must have a name.';
+      if (!beforeRun.instructions.trim()) return 'Before-run agent must have instructions.';
+    }
     const seenAfter = new Set<string>();
     for (const w of afterRun) {
       if (!w.id || !/^[a-zA-Z0-9_-]{1,100}$/.test(w.id)) return `After-run worker '${w.name || w.id}' has an invalid ID.`;
@@ -595,14 +611,14 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
       if (!Number.isInteger(w.interval) || w.interval < 1 || w.interval > 1000000) return `After-run worker '${w.name}' interval must be a positive integer 1-1000000.`;
     }
     return null;
-  }, [nodes, edges, adapterCatalog, afterRun]);
+  }, [nodes, edges, adapterCatalog, afterRun, beforeRun]);
 
   const activeError = errorMessage || validationError;
 
   useEffect(() => {
     setSaveMessage(null);
     setErrorMessage(null);
-  }, [nodes, edges, workflowName, afterRun]);
+  }, [nodes, edges, workflowName, afterRun, beforeRun]);
 
   // Rebuild the canvas from a saved workflow definition with idle status.
   // Server state is authoritative here; run overlays are applied separately
@@ -614,6 +630,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     setSelectedLoopId(null);
     setPromptPreview(null);
     setWorkflowName(saved.name || 'Workflow');
+    setBeforeRun(saved.before_run || null);
     setAfterRun(Array.isArray((saved as WorkflowDef).after_run) ? ((saved as WorkflowDef).after_run as AfterRunWorkerConfig[]).map((w) => ({
       id: w.id,
       name: w.name,
@@ -654,7 +671,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
           error: undefined,
           onDelete: removeWorker,
           onRename: startRename,
-          onSelect: (nodeId) => { setSelectedId(nodeId); setSelectedAfterRunId(null); updatePanel('inspector', { collapsed: false }); },
+          onSelect: (nodeId) => { setWorkerListTab('chain'); setSelectedId(nodeId); setSelectedAfterRunId(null); updatePanel('inspector', { collapsed: false }); },
         },
       };
     });
@@ -667,7 +684,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     setNodes(loadedNodes);
     setEdges(loadedEdges);
     const loadedAfter = Array.isArray((saved as WorkflowDef).after_run) ? ((saved as WorkflowDef).after_run as AfterRunWorkerConfig[]) : [];
-    setBaselineKey(draftSignature(saved.name || 'Workflow', loadedNodes, loadedEdges, loadedAfter));
+    setBaselineKey(draftSignature(saved.name || 'Workflow', loadedNodes, loadedEdges, loadedAfter, saved.before_run || null));
     setSelectedAfterRunId(null);
     if (loadedNodes.length > 0) {
       setSelectedId((current) => (loadedNodes.some((n) => n.id === current) ? current : loadedNodes[0].id));
@@ -684,8 +701,8 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     if (!workflow) return;
     if (loadedWorkflowIdRef.current === workflow.id) {
       const draft = draftRef.current;
-      if (!isWorkflowDirty(workflow, draft.name, draft.nodes, draft.edges, draft.afterRun)) {
-        const key = draftSignature(draft.name, draft.nodes, draft.edges, draft.afterRun);
+      if (!isWorkflowDirty(workflow, draft.name, draft.nodes, draft.edges, draft.afterRun, draft.beforeRun)) {
+        const key = draftSignature(draft.name, draft.nodes, draft.edges, draft.afterRun, draft.beforeRun);
         setBaselineKey((current) => (current === key ? current : key));
         loadedVersionRef.current = workflow.version || 1;
       }
@@ -730,7 +747,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   }, [gatedJobData, setNodes]);
 
   const addWorker = useCallback((from?: CatalogWorker) => {
-    const taken = new Set([...nodesRef.current.map((node) => node.id), ...afterRunRef.current.map((worker) => worker.id)]);
+    const taken = new Set([...nodesRef.current.map((node) => node.id), ...afterRunRef.current.map((worker) => worker.id), ...(beforeRunRef.current ? [beforeRunRef.current.id] : [])]);
     let id = from ? from.id : `worker-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     for (let n = 2; taken.has(id); n += 1) id = `${from?.id}-${n}`;
     // A new worker joins the end of a well-formed chain; otherwise the user connects it.
@@ -759,7 +776,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
           status: 'idle',
           onDelete: removeWorker,
           onRename: startRename,
-          onSelect: (nodeId) => { setSelectedId(nodeId); setSelectedAfterRunId(null); updatePanel('inspector', { collapsed: false }); },
+          onSelect: (nodeId) => { setWorkerListTab('chain'); setSelectedId(nodeId); setSelectedAfterRunId(null); updatePanel('inspector', { collapsed: false }); },
         },
       };
       return [...curr, newNode];
@@ -798,6 +815,17 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     }
     {
       const chainIds = new Set(nodes.map((n) => n.id));
+      const beforeRunError = !beforeRun ? null
+        : !/^[a-zA-Z0-9_-]{1,100}$/.test(beforeRun.id) ? 'Before-run agent has an invalid ID.'
+        : chainIds.has(beforeRun.id) || afterRun.some((w) => w.id === beforeRun.id) ? 'Before-run agent ID collides with another worker.'
+        : !beforeRun.name.trim() ? 'Before-run agent must have a name.'
+        : !beforeRun.instructions.trim() ? 'Before-run agent must have instructions.'
+        : null;
+      if (beforeRunError) {
+        setErrorMessage(beforeRunError);
+        setSaving(false);
+        return false;
+      }
       const seenAfter = new Set<string>();
       for (const w of afterRun) {
         if (seenAfter.has(w.id)) {
@@ -878,6 +906,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
         active: true,
         nodes: savedNodes,
         edges: persistentEdges(edges),
+        before_run: beforeRun,
         after_run: savedAfterRun,
       });
 
@@ -886,7 +915,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
       // before the server echo arrives (the adopt effect refreshes the
       // baseline from server state afterwards).
       setWorkflowName(savedName);
-      setBaselineKey(draftSignature(savedName, nodes, edges, savedAfterRun));
+      setBaselineKey(draftSignature(savedName, nodes, edges, savedAfterRun, beforeRun));
       setSaveConflict(false);
       setSaveMessage('Workflow saved.');
       window.setTimeout(() => setSaveMessage(null), 3000);
@@ -940,7 +969,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   };
   const [library, setLibrary] = useState<'templates' | 'agents' | null>(null);
   const addAfterRunWorker = (from?: CatalogWorker) => {
-    const taken = new Set([...nodes.map((node) => node.id), ...afterRun.map((worker) => worker.id)]);
+    const taken = new Set([...nodes.map((node) => node.id), ...afterRun.map((worker) => worker.id), ...(beforeRun ? [beforeRun.id] : [])]);
     let id = from ? from.id : `after-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     for (let n = 2; taken.has(id); n += 1) id = `${from?.id}-${n}`;
     setAfterRun((current) => [...current, from
@@ -1065,7 +1094,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     setPreviewLoading(true); setPromptPreview(null);
     try {
       const response = await fetch('/v1/workflows/preview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
-        workflow: { ...workflow, name: workflowName, nodes: nodes.map((node) => ({ ...node.data, id: node.id, position: node.position })), edges: persistentEdges(edges) }, node_id: nodeId,
+        workflow: { ...workflow, name: workflowName, nodes: nodes.map((node) => ({ ...node.data, id: node.id, position: node.position })), edges: persistentEdges(edges), before_run: beforeRun, after_run: afterRun }, node_id: nodeId,
       }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Could not preview the prompt.');
@@ -1089,6 +1118,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   };
 
   const selectAfterRunWorker = (id: string) => {
+    setWorkerListTab('after');
     updatePanel('inspector', { collapsed: false });
     setSelectedAfterRunId(id);
     setSelectedId(null);
@@ -1096,6 +1126,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   };
 
   const selectChainNode = (id: string) => {
+    setWorkerListTab('chain');
     updatePanel('inspector', { collapsed: false });
     setSelectedId(id);
     setSelectedAfterRunId(null);
@@ -1138,8 +1169,17 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
       <div className="canvas-layout" ref={layoutRef}>
       <ResizablePanel id="workers" sizing={sizing.workers} className="canvas-palette">
         <div className="inspector-header"><h3>Workers</h3></div>
-        <Tabs value={workerListTab} onChange={setWorkerListTab} tabs={[{ id: 'chain', label: 'Chain' }, { id: 'after', label: 'After-run' }]} label="Worker lists" prefix="workers" />
+        <Tabs value={workerListTab} onChange={setWorkerListTab} tabs={[{ id: 'before', label: 'Before-run' }, { id: 'chain', label: 'Chain' }, { id: 'after', label: 'After-run' }]} label="Worker lists" prefix="workers" />
         <div className="palette-content" id="workers-content" role="tabpanel" aria-labelledby={`workers-tab-${workerListTab}`}>
+          <div hidden={workerListTab !== 'before'}>
+            {beforeRun ? <button type="button" className="palette-worker-item active" onClick={() => updatePanel('inspector', { collapsed: false })}><span className="item-icon"><FiCpu /></span><span className="item-info"><strong>{beforeRun.name}</strong><span>{gatedJobData?.before_run?.status || (beforeRun.model ? 'Before workflow start' : 'Choose a model')}</span></span></button>
+              : <button type="button" className="btn-secondary full-width" onClick={() => {
+                const taken = new Set([...nodes.map(n => n.id), ...afterRun.map(w => w.id)]);
+                let id = 'before-run'; for (let n = 2; taken.has(id); n++) id = `before-run-${n}`;
+                setBeforeRun({ id, name: 'Before-run', type: adapterCatalog[0]?.id || 'agy', model: '', instructions: '', ending_prompt: '', handoff_prompt: '', skills: [] });
+                updatePanel('inspector', { collapsed: false });
+              }}><FiPlus /> Add before-run agent</button>}
+          </div>
           <div hidden={workerListTab !== 'chain'}>
             <button type="button" className="btn-secondary full-width" onClick={() => setLibrary('agents')}><FiPlus /> Add worker</button>
             <div className="palette-worker-list">
@@ -1163,7 +1203,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
         <div className="canvas-toolbar">
           <button type="button" className="btn-secondary" onClick={() => setLibrary('agents')}><FiPlus /> Add worker</button>
           <button type="button" className="btn-secondary" aria-expanded={!preferences.workers.collapsed} aria-controls="panel-workers" onClick={() => updatePanel('workers', { collapsed: !preferences.workers.collapsed })}><FiSidebar /> Workers</button>
-          {(selectedNode || selectedAfterRun) && preferences.inspector.collapsed && <button type="button" className="btn-secondary" onClick={() => updatePanel('inspector', { collapsed: false })}><FiCpu /> Worker settings</button>}
+          {(selectedNode || selectedAfterRun || beforeRun) && preferences.inspector.collapsed && <button type="button" className="btn-secondary" onClick={() => updatePanel('inspector', { collapsed: false })}><FiCpu /> Worker settings</button>}
           <span className="muted text-xs canvas-hint">Connect workers from left to right</span>
         </div>
 
@@ -1229,7 +1269,11 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
       </div>
 
       <ResizablePanel id="inspector" side="right" sizing={sizing.inspector} className="node-inspector">
-        {selectedAfterRun ? (
+        {workerListTab === 'before' && beforeRun ? <BeforeRunEditor key={`${workflow?.id}:${beforeRun.id}`} worker={beforeRun} adapters={adapterCatalog} models={modelCatalog} skills={warehouseSkills}
+          update={patch => setBeforeRun(current => current ? { ...current, ...patch } : null)} remove={() => setBeforeRun(null)}
+          refreshModels={() => void fetchModels(true)} modelsLoading={modelsLoading} modelsError={modelsError}
+          chooseSkill={() => void handlePickFromFileManager()} importSkill={doImportPath} uploadSkill={handleBrowserFolderUpload} importError={importError} importing={importing}
+          preview={() => void loadPromptPreview(beforeRun.id)} previewLoading={previewLoading} prompt={promptPreview} /> : selectedAfterRun ? (
           <>
             <div className="inspector-header">
               <h3>{selectedAfterRun.name || 'After-run worker configuration'}</h3>

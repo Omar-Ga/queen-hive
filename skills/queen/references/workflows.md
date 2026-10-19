@@ -1,7 +1,7 @@
 # Building and editing workflows
 
-A workflow is a linear chain of workers, an optional repair loop, and optional
-after-run workers. Saved workflows are listed by `queenctl workflows`.
+A workflow is a linear chain of workers, an optional before-run agent, an
+optional repair loop, and optional after-run workers. Saved workflows are listed by `queenctl workflows`.
 
 ## Commands
 
@@ -95,6 +95,53 @@ change; never force an old copy over theirs.
   per target directory. Their failure does not fail the job.
 - A worker with no model keeps the workflow a draft: it saves and can be
   edited, but `submit` refuses and names the workers that still need a model.
+
+## Before-run agent
+
+One optional `before_run` agent receives the submitted work order before any
+chain worker starts. Configure its purpose entirely from the user's request;
+Queen supplies the execution mechanism and explicit CONTINUE/STOP commands.
+Do not assume a built-in readiness check, tools check, planner, or editing policy.
+
+```sh
+queenctl workflow add <workflow> --before-run --id gate --model codex:gpt-6-luna@medium --instructions-file <file>
+queenctl workflow set <workflow> gate skills=<id>,<id>
+queenctl workflow preview <workflow> gate
+queenctl workflow remove <workflow> gate
+queenctl workflow set <workflow> gate required=on   # the agent can never be skipped
+```
+
+It runs once per job, before the chain, and never again inside a repair loop.
+`queenctl submit <file> --skip-before-run` starts a job without it; when to
+skip is in `references/monitoring.md`. A `required` agent rejects that
+submission (400). `required` is also the "Required — can't be skipped" box in
+the UI's Before-run tab. Turn it off only when the user explicitly asks.
+
+Use the existing model, instructions, ending and handoff-file settings. For
+this agent `handoff_prompt` is optional report guidance; empty injects no default.
+It has no interval, chain position, `context`, or handoff on/off setting.
+`required` (`true`/`false`, default `false`) is its only extra field.
+In workflow JSON, `before_run` is a worker object or `null`. Omission during an
+update preserves it; `null` removes it. Agent IDs must be distinct across placements.
+
+The agent's automatic context contains only its position, command syntax and
+semantics, execution identities/paths, assigned skill metadata, and the frozen
+workflow file path. It receives no automatic task instructions or instruction
+to read all skills. The frozen workflow is available for context, unaffected by
+later edits. The decision commands are:
+
+```sh
+queenctl before-run continue "<report>"  # start workflow with initial handoff
+queenctl before-run stop -f <file>      # stop and return report to Queen/user
+```
+
+Both accept inline text or `-f <file>`, execution scope flags and
+`--submission-id`. Reports are required, up to 20,000 characters. Backend-recorded
+controls take effect only after successful execution; assistant prose/JSON
+cannot make or override a decision. Missing decisions and execution failures
+fail the job. STOP gives terminal status `stopped`; no chain, loop, acceptance
+commands or after-run work starts. CONTINUE passes its handoff to the first
+worker, then ordinary workflow behavior continues.
 
 ## Worker fields
 

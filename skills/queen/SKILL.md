@@ -121,6 +121,9 @@ for "autopilot" or to stop it, that is `use autopilot` or `use default`.
   reviews only when the user asks.
 - A job's work order, workflow and skills are frozen at submission; one job
   runs per target directory and the rest queue.
+- A before-run agent marked `required` stays required. You may turn
+  `required` on; turn it off, or remove that agent, only when the user
+  explicitly asks.
 - Never start a new submission because monitoring lost its connection. Retry
   only the identical file, target, workflow and checks with the same
   `--submission-id`.

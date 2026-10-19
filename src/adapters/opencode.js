@@ -216,7 +216,7 @@ export function parseOpenCodeUsageExport(value, { model, sessionId, version, exc
   return aggregateUsageSamples(samples, { adapter: 'opencode', model, provider, sessionId, ...(accountingScope ? { accounting_scope: accountingScope } : {}), source: 'opencode-session-export' });
 }
 
-export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, stderrPath, excludeMessageIds = new Set() }) {
+export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath, excludeMessageIds = new Set() }) {
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -343,7 +343,7 @@ export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, t
       let candidate;
       try { candidate = JSON.parse(finalText); } catch { /* CLI submission owns the report. */ }
       try {
-        const recorded = resolveWorkerCompletion(candidate, getRecordedResult);
+        const recorded = resolveWorkerCompletion(candidate, getRecordedResult, completionMode);
         if (recorded && recorded !== candidate) return resolve(recorded);
       } catch (error) { return reject(error); }
       if (!finalText.trim()) return reject(new Error('OpenCode exited without a final assistant text event.'));

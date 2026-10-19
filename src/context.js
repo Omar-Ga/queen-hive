@@ -57,6 +57,22 @@ export function buildWorkerPrompt({ worker, workOrder = '', workOrderPath, jobId
   return parts.filter(Boolean).join('\n\n');
 }
 
+// The before-run position supplies a mechanism, never a task or judging policy.
+export function buildBeforeRunPrompt({ worker, workOrder = '', workOrderPath, jobId, executionId,
+  workspacePath, outputDir, projectRoot, workflowPath, serviceUrl }) {
+  const parts = [worker.instructions || '',
+    `## Execution context\n\nPosition: before-run (before the configured workflow starts).\nJob: ${jobId || '[job ID]'}\nExecution: ${executionId || '[execution ID]'}\nAgent: ${worker.name} (${worker.id})\nWorking directory: ${projectRoot || '[target directory]'}\nShared job folder: ${workspacePath || '[job folder]'}\nExecution output folder: ${outputDir || '[execution output folder]'}\nFrozen workflow configuration: ${workflowPath || '[snapshot/workflow.json]'}\nOriginal work order file: ${workOrderPath || '[snapshot/work-order.md]'}\nCLI connection: QUEEN_URL=${serviceUrl || '[service URL]'}; authentication is supplied through QUEEN_TOKEN.\nCLI scope is supplied through QUEEN_JOB_ID, QUEEN_NODE_ID, and QUEEN_EXECUTION_ID.`,
+    `## Original work order\n\n${workOrder}`];
+  if (worker.skills?.length) parts.push('## Assigned skills\n\n' + worker.skills.map(skill => {
+    const s = typeof skill === 'string' ? { id: skill } : skill;
+    return `- ${s.name || s.id}: ${s.description || ''}\n  Path: ${s.snapshotPath || `[snapshot skills/${s.id}/SKILL.md]`}`;
+  }).join('\n'));
+  if (worker.ending_prompt?.trim()) parts.push(`## Configured ending instructions\n\n${worker.ending_prompt.trim()}`);
+  if (worker.handoff_prompt?.trim()) parts.push(`## Configured report instructions\n\n${worker.handoff_prompt.trim()}`);
+  parts.push(`## Decision commands\n\nqueenctl before-run continue "<report>"\nqueenctl before-run continue -f <report-file>\nqueenctl before-run stop "<report>"\nqueenctl before-run stop -f <report-file>\n\nCONTINUE authorizes starting the configured workflow and delivers the report as its initial handoff. STOP prevents the workflow from starting and returns the report to Queen/the user. Both require nonempty text, at most 20,000 characters; -f reads it from a UTF-8 file relative to the working directory, or an absolute path.\n\nAll commands support --job <id>, --node <id>, --execution <id>, and --submission-id <id>. Scope defaults to the injected environment. A submission ID identifies an idempotent delivery: identical retries return the same receipt; conflicting decisions or content are rejected.\n\nA successful JSON receipt records a pending decision. Queen applies it only after this execution exits successfully and native execution checks pass. Missing decisions and failed executions cannot start the workflow. Ordinary assistant text and JSON responses cannot make or change the decision.`);
+  return parts.filter(Boolean).join('\n\n');
+}
+
 async function writeOwned(file, text) {
   const staging = `${file}.tmp`;
   await writeFile(staging, text, { mode: 0o600 });
@@ -70,12 +86,15 @@ export async function prepareExecutionContext(options) {
   // Submission writes the canonical brief; exclusive creation also supports legacy jobs.
   try { await writeFile(paths.work_order, options.workOrder || '', { mode: 0o600, flag: 'wx' }); }
   catch (error) { if (error.code !== 'EEXIST') throw error; }
-  const prompt = buildWorkerPrompt({ ...options, workOrderPath: paths.work_order,
+  const buildPrompt = options.placement === 'before-run' ? buildBeforeRunPrompt : buildWorkerPrompt;
+  const prompt = buildPrompt({ ...options, workOrderPath: paths.work_order,
+    workflowPath: path.join(paths.workspace, 'snapshot', 'workflow.json'),
     workspacePath: paths.workspace, outputDir: paths.output,
     workerManifestPath: path.join(paths.workspace, 'snapshot', 'workers', options.worker.id, 'manifest.json') });
   const inputs = options.inputs || [];
   await writeOwned(paths.prompt, prompt);
   await writeOwned(paths.context, JSON.stringify({ execution_id: options.executionId, node_id: options.worker.id,
+    placement: options.placement || 'chain',
     inputs: inputs.map(({ handoff, ...reference }) => reference), loop: options.loop || null,
     resumed: Boolean(options.resumed), paths }, null, 2));
   return { prompt, paths, inputs, env: { QUEEN_JOB_DIR: paths.workspace,

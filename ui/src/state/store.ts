@@ -35,6 +35,7 @@ export interface WorkerNodeConfig {
   ending_prompt?: string;
   handoff_prompt?: string;
   handoff_enabled?: boolean;
+  required?: boolean;
   context_sources?: string[];
   skills?: string[];
   position?: { x: number; y: number };
@@ -79,6 +80,7 @@ export interface WorkflowDef {
   active: boolean;
   nodes: WorkerNodeConfig[];
   edges: WorkflowEdge[];
+  before_run?: WorkerNodeConfig | null;
   after_run?: AfterRunWorkerConfig[];
 }
 
@@ -120,6 +122,7 @@ export interface NodeExit {
 }
 
 export interface NodeRun {
+  reason?: string;
   id: string;
   name: string;
   type: string;
@@ -127,7 +130,7 @@ export interface NodeRun {
   effort?: string | null;
   variant?: string | null;
   skills?: string[];
-  status: 'pending' | 'running' | 'succeeded' | 'failed';
+  status: 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';
   result: string | null;
   handoff: string | null;
   error: string | null;
@@ -237,7 +240,7 @@ export interface WorkerNodeData {
   handoff_enabled?: boolean;
   context_sources?: string[];
   skills?: string[];
-  status: 'idle' | 'pending' | 'running' | 'succeeded' | 'failed';
+  status: 'idle' | 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped';
   result?: string | null;
   handoff?: string | null;
   error?: string | null;
@@ -249,6 +252,10 @@ export interface WorkerNodeData {
 }
 
 export interface NodeExecution extends NodeRun {
+  placement?: 'chain' | 'before-run';
+  decision?: 'continue' | 'stop' | null;
+  staged_decision?: 'continue' | 'stop' | null;
+  staged_report?: string | null;
   execution_id: string;
   node_id: string;
   pass: number;
@@ -264,9 +271,10 @@ export interface Job {
   submission_id: string;
   project_root: string;
   work_order: string;
-  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled' | 'interrupted';
+  status: 'queued' | 'running' | 'succeeded' | 'stopped' | 'failed' | 'canceled' | 'interrupted';
   activity: string;
   node_runs: NodeRun[];
+  before_run?: (Partial<NodeExecution> & { skipped_at_submission?: boolean }) | null;
   executions?: NodeExecution[];
   active_execution_id?: string | null;
   workspace_path?: string;

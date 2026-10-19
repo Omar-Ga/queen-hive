@@ -133,7 +133,7 @@ function toolResultText(content) {
   return content.map((part) => (typeof part?.text === 'string' ? part.text : '')).filter(Boolean).join('\n');
 }
 
-export function runClaude({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, stderrPath }) {
+export function runClaude({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath }) {
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -241,7 +241,7 @@ export function runClaude({ command, cwd, model, effort, prompt, schemaPath, tim
         try { candidate = JSON.parse(finalResult.result); } catch { /* CLI reports can accompany ordinary prose. */ }
       }
       let result;
-      try { result = resolveWorkerCompletion(candidate, getRecordedResult); }
+      try { result = resolveWorkerCompletion(candidate, getRecordedResult, completionMode); }
       catch (error) { return reject(error); }
       if (!result || !['completed', 'blocked'].includes(result.status) || typeof result.result !== 'string' || !result.result.trim()) {
         return reject(new Error('Claude Code final result did not match the worker result contract.'));

@@ -3,10 +3,25 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, stat, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildWorkerPrompt, executionPaths, prepareExecutionContext, publishExecutionOutputs } from '../src/context.js';
+import { buildBeforeRunPrompt, buildWorkerPrompt, executionPaths, prepareExecutionContext, publishExecutionOutputs } from '../src/context.js';
 
 const worker = { id: 'coder', name: 'Coder', instructions: 'Follow the requested change.', handoff_enabled: true,
   ending_prompt: 'CUSTOM ENDING', skills: [{ id: 'a', name: 'Reader', description: 'Skill guidance', snapshotPath: '/skills/a/SKILL.md' }] };
+
+test('before-run injection provides only position, command contract and execution context', () => {
+  const configured = { id: 'gate', name: 'Custom agent', instructions: 'USER PURPOSE', skills: ['user-skill'] };
+  const prompt = buildBeforeRunPrompt({ worker: configured, workOrder: 'ORIGINAL QUESTION', projectRoot: '/target', workflowPath: '/snapshot/workflow.json' });
+  assert.match(prompt, /USER PURPOSE/); assert.match(prompt, /ORIGINAL QUESTION/);
+  assert.match(prompt, /before-run/); assert.match(prompt, /Working directory: \/target/);
+  assert.match(prompt, /Frozen workflow configuration: \/snapshot\/workflow.json/);
+  assert.match(prompt, /queenctl before-run continue -f <report-file>/);
+  assert.match(prompt, /queenctl before-run stop -f <report-file>/);
+  assert.match(prompt, /QUEEN_JOB_ID, QUEEN_NODE_ID, and QUEEN_EXECUTION_ID/);
+  assert.match(prompt, /user-skill\/SKILL.md/); assert.doesNotMatch(prompt, /undefined/);
+  assert.doesNotMatch(prompt, /inspect|readiness|verify|verified|read every|Before starting the task|read the SKILL|what you changed|supporting evidence|do not modify|write supporting/i);
+  const custom = buildBeforeRunPrompt({ worker: { ...configured, ending_prompt: 'USER ENDING', handoff_prompt: 'USER REPORT FORMAT' } });
+  assert.match(custom, /USER ENDING/); assert.match(custom, /USER REPORT FORMAT/);
+});
 
 test('effective prompts pin required handoff paths and bound inline text', () => {
   const prompt = buildWorkerPrompt({ worker, workOrder: 'Original brief', inputs: [
