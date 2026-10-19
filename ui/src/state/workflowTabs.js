@@ -265,5 +265,6 @@ export function validateLoopAndContext(nodes, edges) {
 export function toDraftBeforeRun(worker) {
   if (!worker) return null;
   const { interval, handoff_enabled, ...fields } = toDraftAfterRun(worker);
-  return fields;
+  const data = worker.data ? worker.data : worker;
+  return { ...fields, required: data.required === true };
 }

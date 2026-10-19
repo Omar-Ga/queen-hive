@@ -57,6 +57,15 @@ A job never restarts itself after `stopped`, `failed`, `canceled` or `interrupte
 Resubmitting is a new job with a new submission ID, and the target may already
 hold partial changes: say so in the new work order, or clean up first.
 
+**Skipping the before-run agent on a resubmit.** Add `--skip-before-run` only
+when all of these hold: it is the same task as an earlier job, that job's
+before-run agent chose CONTINUE, and the work order has not changed in
+substance (noting partial changes or a failure cause does not count). Copy any
+part of its report the workers still need into the new work order; nothing
+carries over automatically. Never skip on a new task, after a STOP, or when the
+agent is `required` (the submit is rejected). A skipped job shows
+`before_run.status: "skipped"` with `skipped_at_submission: true`.
+
 ## Common failures
 
 | What you see | Cause | Next step |

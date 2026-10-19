@@ -80,7 +80,7 @@ function brief(workflow, { detail = false, defaultId } = {}) {
       from: loop.source, to: loop.target, max_passes: loop.max_passes ?? 3,
       ...(detail ? { criteria: loop.criteria, acceptance_checks: loop.acceptance_checks || [] } : { checks: (loop.acceptance_checks || []).length }),
     } : null,
-    before_run: workflow.before_run ? worker(workflow.before_run) : null,
+    before_run: workflow.before_run ? { ...worker(workflow.before_run), required: workflow.before_run.required === true } : null,
     after_run: (workflow.after_run || []).map(worker),
     missing_models: missing,
     ...(workflow.unknown_models?.length ? { unknown_models: workflow.unknown_models } : {}),
@@ -359,10 +359,14 @@ export async function configCommand(command, args, { request, resolveWorkflow, r
         node.handoff_enabled = value === 'on';
       } else if (key === 'context') { if (beforeRun) fail('Before-run agents have no upstream context.'); node.context_sources = list(value); }
       else if (key === 'skills') node.skills = list(value);
-      else if (key === 'interval') {
+      else if (key === 'required') {
+        if (!beforeRun) fail('required applies to the before-run agent only.');
+        if (!['on', 'off'].includes(value)) fail('required must be on or off.');
+        node.required = value === 'on';
+      } else if (key === 'interval') {
         if (!afterRun) fail('interval applies to after-run workers only.');
         node.interval = Number(value);
-      } else fail(`Unknown setting '${key}'. Use model, adapter, effort, variant, name, handoff, context, skills or interval.`);
+      } else fail(`Unknown setting '${key}'. Use model, adapter, effort, variant, name, handoff, context, skills, required or interval.`);
     }
     return save(workflow, chainOrder(workflow), loopOf(workflow));
   }

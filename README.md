@@ -84,6 +84,19 @@ starts no workflow workers. `wait` and `status` return the report; only
 `succeeded` exits zero. A missing decision or execution failure fails the job.
 Before-run executions have no automatic rerun or decision reminder.
 
+The agent runs once per job, never again inside a repair loop. To start a job
+without it, for example when resubmitting the same task after a failure:
+
+```sh
+queenctl submit work-order.md --skip-before-run
+```
+
+Nothing from the earlier job's report carries over; put what the workers need
+in the work order. To forbid skipping, tick **Required — can't be skipped** in
+the Before-run tab, or run
+`queenctl workflow set "My workflow" gate required=on`. A skip request on such
+a workflow is rejected.
+
 Queen injects only the position, command contract and execution context. It
 supplies no checking criteria, task, file-editing policy, or default report
 instructions. Workflows without this agent run as before.

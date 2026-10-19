@@ -35,6 +35,7 @@ export function BeforeRunEditor({ worker, adapters, models, skills, update, remo
     <div className="inspector-header"><h3>Before-run agent</h3><button type="button" className="btn-icon-only text-danger" aria-label="Remove before-run agent" onClick={remove}><FiTrash2 /></button></div>
     <InspectorFields>
       <div className="info-card"><p>Receives the work order before the workflow. Its configured instructions define its purpose. CONTINUE starts the workflow; STOP returns its report.</p></div>
+      <label className={`skill-checkbox-item ${worker.required ? 'assigned' : ''}`}><input type="checkbox" checked={worker.required === true} onChange={e => update({ required: e.target.checked })} /><span className="skill-item-info"><span className="skill-item-name">Required — can't be skipped</span><span className="skill-item-desc muted text-xs">Runs on every job. Submissions that ask to skip it are rejected.</span></span></label>
       <div className="field-group"><label htmlFor="before-run-name">Agent name</label><input id="before-run-name" value={worker.name} onChange={e => update({ name: e.target.value })} /></div>
       <div className="field-group"><label htmlFor="before-run-adapter">CLI Adapter</label><select id="before-run-adapter" value={worker.type} onChange={e => update({ type: e.target.value, model: '', effort: '', variant: '' })}>
         {adapters.map(a => <option key={a.id} value={a.id}>{adapterOptionLabel(a)}</option>)}

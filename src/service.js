@@ -270,7 +270,8 @@ function jobRuntime(row) {
  const beforeSnapshot=parseJson(row.before_run_snapshot_json);
  const beforeRun=executions.find(e=>e.placement === 'before-run');
  const staged=beforeRun ? controlsFor(row.job_id,beforeRun.execution_id).find(c=>c.kind === 'before-run') : null;
- const before=beforeSnapshot ? {...(beforeRun || {id:beforeSnapshot.id,name:beforeSnapshot.name,status:['queued','running'].includes(row.status) ? 'pending' : 'skipped'}),
+ const skipped=parseJson(row.before_run_skip_json);
+ const before=skipped ? {id:skipped.id,name:skipped.name,status:'skipped',skipped_at_submission:true,reason:'Skipped at submission (--skip-before-run).'} : beforeSnapshot ? {...(beforeRun || {id:beforeSnapshot.id,name:beforeSnapshot.name,status:['queued','running'].includes(row.status) ? 'pending' : 'skipped'}),
    staged_decision:staged?.decision || null,staged_report:beforeRun?.decision ? null : staged?.report || null} : null;
  return {before_run:before,executions:executions.map(executionSummary), active_execution_id:row.active_execution_id || null, loop:parseJson(row.loop_state_json), workflow_version:row.workflow_version || null,
  job_dir:path.join(dataDir,'jobs',row.job_id),workspace_path:path.join(dataDir,'jobs',row.job_id),
@@ -328,6 +329,7 @@ for (const [name, type] of Object.entries({
   workflow_id: 'TEXT',
   workflow_name: 'TEXT',
   before_run_snapshot_json: 'TEXT',
+  before_run_skip_json: 'TEXT',
   after_run_snapshot_json: 'TEXT',
   after_run_runs_json: 'TEXT',
 })) {
@@ -578,6 +580,7 @@ async function loadWorkerManifest(workflowId, workerId) {
       context_sources: Array.isArray(data.context_sources) ? data.context_sources.map(String) : [],
       skills: Array.isArray(data.skills) ? data.skills.map(String) : [],
       after_run_interval: Number.isInteger(data.after_run_interval) ? data.after_run_interval : null,
+      ...(data.required === true ? { required: true } : {}),
     };
   } catch {
     return null;
@@ -608,13 +611,14 @@ async function saveWorkerManifest(workflowId, worker) {
     skills: Array.isArray(worker.skills) ? worker.skills.map((s) => String(s).slice(0, 100)) : [],
   };
   if (Number.isInteger(worker.after_run_interval)) manifest.after_run_interval = worker.after_run_interval;
+  if (worker.required === true) manifest.required = true;
   await writeFile(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2), { mode: 0o600 });
   return manifest;
 }
 
 function beforeRunFields(raw) {
   if (!raw) return null;
-  return Object.fromEntries(['id','name','type','model','effort','variant','instructions','ending_prompt','handoff_prompt','skills']
+  return Object.fromEntries(['id','name','type','model','effort','variant','instructions','ending_prompt','handoff_prompt','skills','required']
     .filter(key => raw[key] !== undefined).map(key => [key, raw[key]]));
 }
 
@@ -630,14 +634,16 @@ function validateBeforeRun(raw, otherWorkers, options = {}) {
   if (typeof raw.instructions !== 'string' || !raw.instructions.trim() || raw.instructions.length > 20000) return fail('Before-run instructions must contain 1 to 20,000 characters.');
   for (const key of ['ending_prompt','handoff_prompt']) if (raw[key] !== undefined && (typeof raw[key] !== 'string' || raw[key].length > 20000)) return fail(`Before-run ${key} must be text, at most 20,000 characters.`);
   if (raw.skills !== undefined && (!Array.isArray(raw.skills) || raw.skills.some(id => !isValidWorkerId(id)))) return fail('Before-run skills must be valid skill IDs.');
+  if (raw.required !== undefined && typeof raw.required !== 'boolean') return fail('Before-run required must be true or false.');
   if (raw.interval !== undefined || raw.after_run_interval !== undefined || raw.handoff_enabled === false || (raw.context_sources !== undefined && (!Array.isArray(raw.context_sources) || raw.context_sources.length))) return fail('Before-run agents have no interval or upstream context, and always require a report.');
-  return { valid: true, worker: { ...beforeRunFields(raw), skills: raw.skills || [] } };
+  return { valid: true, worker: { ...beforeRunFields(raw), skills: raw.skills || [], required: raw.required === true } };
 }
 
 async function effectiveBeforeRun(workflowId, raw) {
   if (!raw) return null;
   const manifest = await loadWorkerManifest(workflowId, raw.id);
-  return beforeRunFields(manifest || raw);
+  const worker = beforeRunFields(manifest || raw);
+  return { ...worker, required: worker.required === true };
 }
 
 async function saveBeforeRun(workflowId, worker) {
@@ -5248,6 +5254,9 @@ async function apiOwned(req, res) {
     const providedSelectors = [rawSelectorA, rawSelectorB, rawSelectorC].filter((v) => v !== undefined && v !== null && String(v).trim() !== '');
     const hasExplicitWorkflow = providedSelectors.length > 0;
 
+    if (body.skip_before_run !== undefined && typeof body.skip_before_run !== 'boolean') return send(res, 400, { error: 'skip_before_run must be true or false.' });
+    const skipBeforeRun = body.skip_before_run === true;
+
     // Validate acceptance checks if provided (syntactic only; needed for replay comparison).
     const acceptanceChecks = validateAcceptanceChecks(body.acceptance_checks);
     if (acceptanceChecks.error) {
@@ -5266,6 +5275,7 @@ async function apiOwned(req, res) {
       if (existing.acceptance_checks_json !== JSON.stringify(acceptanceChecks.checks || [])) {
         return send(res, 409, { error: 'This submission ID is already bound to different acceptance checks.' });
       }
+      if (Boolean(existing.before_run_skip_json) !== skipBeforeRun) return send(res, 409, { error: 'This submission ID is already bound to a different before-run skip choice.' });
       if (hasExplicitWorkflow) {
         for (const sel of providedSelectors) {
           const text = String(sel).trim();
@@ -5322,6 +5332,8 @@ async function apiOwned(req, res) {
     }
     const before = validateBeforeRun(currentWorkflow.before_run, [...validation.chain, ...afterRunValidation.workers]);
     if (!before.valid) return send(res, 400, { error: before.error });
+    if (skipBeforeRun && !before.worker) return send(res, 400, { error: `Workflow '${selectedRaw.name}' has no before-run agent to skip.` });
+    if (skipBeforeRun && before.worker.required) return send(res, 400, { error: `The before-run agent '${before.worker.name}' is required in workflow '${selectedRaw.name}' and cannot be skipped. Only the user can turn off "required".` });
     const jobId = randomUUID();
     const now = new Date().toISOString();
 
@@ -5427,7 +5439,9 @@ async function apiOwned(req, res) {
       });
     }
 
-    const beforeRunSnapshot = before.worker ? beforeRunFields(chain.shift()) : null;
+    const beforeRunFrozen = before.worker ? beforeRunFields(chain.shift()) : null;
+    const beforeRunSnapshot = skipBeforeRun ? null : beforeRunFrozen;
+    const beforeRunSkip = skipBeforeRun ? { id: beforeRunFrozen.id, name: beforeRunFrozen.name } : null;
 
     // Snapshot after-run workers (frozen intervals + configs + skills).
     const snapshotAfterRunDir = path.join(snapshotDir, 'after_run');
@@ -5503,7 +5517,7 @@ async function apiOwned(req, res) {
 
     await writeFile(path.join(snapshotDir, 'workflow.json'), JSON.stringify({
       id: currentWorkflow.id, name: currentWorkflow.name, version: currentWorkflow.version,
-      before_run: beforeRunSnapshot, nodes: chain, edges: currentWorkflow.edges, after_run: afterRunSnapshot,
+      before_run: beforeRunSnapshot, ...(beforeRunSkip ? { before_run_skipped: beforeRunSkip } : {}), nodes: chain, edges: currentWorkflow.edges, after_run: afterRunSnapshot,
     }, null, 2), { mode: 0o600 });
     const initialNodeRuns = chain.map((w) => {
       const meta = w?.type ? getAdapter(w.type)?.metadata?.() : null;
@@ -5533,18 +5547,19 @@ async function apiOwned(req, res) {
         job_id, submission_id, work_order, profile_instructions, status, activity, created_at, updated_at,
         chain_snapshot_json, node_runs_json, run_coder, project_root,
         acceptance_checks_json, acceptance_status, workflow_id, workflow_name,
-        before_run_snapshot_json, after_run_snapshot_json, after_run_runs_json,loop_snapshot_json,loop_state_json,workflow_version
-      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        before_run_snapshot_json, after_run_snapshot_json, after_run_runs_json,loop_snapshot_json,loop_state_json,workflow_version,before_run_skip_json
+      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       jobId, submissionId, body.work_order, chain[0].instructions, 'queued', `Queued for ${beforeRunSnapshot?.name || chain[0].name}`, now, now,
       JSON.stringify(chain), JSON.stringify(initialNodeRuns), chain.some((w) => w.type === 'codex') ? 1 : 0, projectRoot,
       JSON.stringify(acceptanceChecks.checks || []), acceptanceStatus, selectedRaw.id, selectedRaw.name,
       beforeRunSnapshot ? JSON.stringify(beforeRunSnapshot) : null, JSON.stringify(afterRunSnapshot), null,validation.loop ? JSON.stringify(validation.loop) : null,
-      validation.loop ? JSON.stringify({...validation.loop,pass:1,status:'pending',rounds:[],latest_findings:null}) : null,currentWorkflow.version
+      validation.loop ? JSON.stringify({...validation.loop,pass:1,status:'pending',rounds:[],latest_findings:null}) : null,currentWorkflow.version,
+      beforeRunSkip ? JSON.stringify(beforeRunSkip) : null
     );
     jobAccepted = true;
     appendJobEvent(jobId, 'job.accepted', {
-      payload: { submission_id: submissionId, project_root: projectRoot, node_ids: chain.map((w) => w.id), workflow_id: selectedRaw.id, workflow_name: selectedRaw.name, after_run_ids: afterRunSnapshot.map((w) => w.id) },
+      payload: { submission_id: submissionId, project_root: projectRoot, node_ids: chain.map((w) => w.id), workflow_id: selectedRaw.id, workflow_name: selectedRaw.name, after_run_ids: afterRunSnapshot.map((w) => w.id), ...(beforeRunSkip ? { before_run_skipped: beforeRunSkip.id } : {}) },
     });
     broadcastJob(jobSelect.get(jobId), 'job-created');
     send(res, 202, { job_id: jobId, submission_id: submissionId, project_root: projectRoot, status: 'queued', idempotent_replay: false, workflow_id: selectedRaw.id, workflow_name: selectedRaw.name });

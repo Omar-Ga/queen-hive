@@ -108,11 +108,19 @@ queenctl workflow add <workflow> --before-run --id gate --model codex:gpt-6-luna
 queenctl workflow set <workflow> gate skills=<id>,<id>
 queenctl workflow preview <workflow> gate
 queenctl workflow remove <workflow> gate
+queenctl workflow set <workflow> gate required=on   # the agent can never be skipped
 ```
+
+It runs once per job, before the chain, and never again inside a repair loop.
+`queenctl submit <file> --skip-before-run` starts a job without it; when to
+skip is in `references/monitoring.md`. A `required` agent rejects that
+submission (400). `required` is also the "Required — can't be skipped" box in
+the UI's Before-run tab. Turn it off only when the user explicitly asks.
 
 Use the existing model, instructions, ending and handoff-file settings. For
 this agent `handoff_prompt` is optional report guidance; empty injects no default.
 It has no interval, chain position, `context`, or handoff on/off setting.
+`required` (`true`/`false`, default `false`) is its only extra field.
 In workflow JSON, `before_run` is a worker object or `null`. Omission during an
 update preserves it; `null` removes it. Agent IDs must be distinct across placements.
 

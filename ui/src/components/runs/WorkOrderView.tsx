@@ -356,6 +356,7 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
               <h3>Before-run agent</h3>
               <p>{activeJobData.before_run.name} · {activeJobData.before_run.status}{activeJobData.before_run.decision ? ` · ${activeJobData.before_run.decision.toUpperCase()}` : activeJobData.before_run.staged_decision ? ` · ${activeJobData.before_run.staged_decision.toUpperCase()} recorded, not applied` : ''}</p>
               {(activeJobData.before_run.result || activeJobData.before_run.staged_report) && <pre className="output-box">{activeJobData.before_run.result || activeJobData.before_run.staged_report}</pre>}
+              {activeJobData.before_run.skipped_at_submission && <p className="muted text-xs">Skipped for this job when it was submitted.</p>}
               {activeJobData.before_run.error && <p className="text-danger">{activeJobData.before_run.error}</p>}
               {activeJobData.before_run.paths && <details><summary>Report and execution paths</summary><pre className="output-box">{JSON.stringify(activeJobData.before_run.paths, null, 2)}</pre></details>}
             </div>}

@@ -35,6 +35,7 @@ export interface WorkerNodeConfig {
   ending_prompt?: string;
   handoff_prompt?: string;
   handoff_enabled?: boolean;
+  required?: boolean;
   context_sources?: string[];
   skills?: string[];
   position?: { x: number; y: number };
@@ -273,7 +274,7 @@ export interface Job {
   status: 'queued' | 'running' | 'succeeded' | 'stopped' | 'failed' | 'canceled' | 'interrupted';
   activity: string;
   node_runs: NodeRun[];
-  before_run?: Partial<NodeExecution> | null;
+  before_run?: (Partial<NodeExecution> & { skipped_at_submission?: boolean }) | null;
   executions?: NodeExecution[];
   active_execution_id?: string | null;
   workspace_path?: string;

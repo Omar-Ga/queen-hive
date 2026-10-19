@@ -20,7 +20,7 @@ const TERMINAL_STATUSES = new Set(['succeeded', 'stopped', 'failed', 'canceled',
 function usage() {
   process.stderr.write(
     'Usage:\n' +
-    '  queenctl submit <work-order.md> [--submission-id <id>] [--checks <file.json>] [--workflow <name-or-id>]\n' +
+    '  queenctl submit <work-order.md> [--submission-id <id>] [--checks <file.json>] [--workflow <name-or-id>] [--skip-before-run]\n' +
     '  queenctl doctor\n' +
     '  queenctl service start | stop [--force] | status\n' +
     '  queenctl install-skill [--dir <skills-folder>]... [--copy] [--force]\n' +
@@ -167,6 +167,7 @@ try {
     let submissionId = randomUUID();
     let checksFile = null;
     let workflowSelector = null;
+    let skipBeforeRun = false;
     const seenFlags = new Set();
     for (let i = 1; i < args.length; i++) {
       const flag = args[i];
@@ -179,6 +180,9 @@ try {
         if (flag === '--submission-id') submissionId = value;
         else if (flag === '--checks') checksFile = value;
         else if (flag === '--workflow') workflowSelector = value;
+      } else if (flag === '--skip-before-run' && !seenFlags.has(flag)) {
+        seenFlags.add(flag);
+        skipBeforeRun = true;
       } else {
         usage();
       }
@@ -199,6 +203,7 @@ try {
     const body = { work_order: workOrder, submission_id: submissionId, project_root: projectRoot };
     if (checksFile) body.acceptance_checks = acceptanceChecks;
     if (workflowSelector) body.workflow = workflowSelector;
+    if (skipBeforeRun) body.skip_before_run = true;
     const accepted = await request('/v1/gui/jobs', {
       method: 'POST',
       idempotent: true,
