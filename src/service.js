@@ -253,6 +253,7 @@ db.exec(`
 function executionsFor(jobId) {
  return db.prepare('SELECT run_json FROM node_executions WHERE job_id = ? ORDER BY sequence').all(jobId).map(r => JSON.parse(r.run_json));
 }
+const beforeRunExecutionSelect = db.prepare("SELECT run_json FROM node_executions WHERE job_id = ? AND json_extract(run_json, '$.placement') = 'before-run' ORDER BY sequence LIMIT 1");
 function persistExecution(jobId, run) {
  if (!run?.execution_id) return;
  const stored=db.prepare('SELECT run_json FROM node_executions WHERE execution_id = ?').get(run.execution_id);
@@ -3642,7 +3643,8 @@ function statusSignature(row) {
   try {
     afterRun = (JSON.parse(row.after_run_runs_json || '[]') || []).map((n) => `${n.id}:${n.status}`).join(',');
   } catch {}
-  const before = executionsFor(row.job_id).find(e => e.placement === 'before-run');
+  // Only jobs with a before-run agent pay for its lookup, and only its row is read.
+  const before = row.before_run_snapshot_json ? parseJson(beforeRunExecutionSelect.get(row.job_id)?.run_json) : null;
   return `${row.status}|${nodes}|${afterRun}|${before?.status || ''}:${before?.decision || ''}`;
 }
 

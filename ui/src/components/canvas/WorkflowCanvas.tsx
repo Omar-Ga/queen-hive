@@ -815,13 +815,18 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     }
     {
       const chainIds = new Set(nodes.map((n) => n.id));
-      if (beforeRun) {
-      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(beforeRun.id)) return 'Before-run agent has an invalid ID.';
-      if (chainIds.has(beforeRun.id) || afterRun.some(w => w.id === beforeRun.id)) return 'Before-run agent ID collides with another worker.';
-      if (!beforeRun.name.trim()) return 'Before-run agent must have a name.';
-      if (!beforeRun.instructions.trim()) return 'Before-run agent must have instructions.';
-    }
-    const seenAfter = new Set<string>();
+      const beforeRunError = !beforeRun ? null
+        : !/^[a-zA-Z0-9_-]{1,100}$/.test(beforeRun.id) ? 'Before-run agent has an invalid ID.'
+        : chainIds.has(beforeRun.id) || afterRun.some((w) => w.id === beforeRun.id) ? 'Before-run agent ID collides with another worker.'
+        : !beforeRun.name.trim() ? 'Before-run agent must have a name.'
+        : !beforeRun.instructions.trim() ? 'Before-run agent must have instructions.'
+        : null;
+      if (beforeRunError) {
+        setErrorMessage(beforeRunError);
+        setSaving(false);
+        return false;
+      }
+      const seenAfter = new Set<string>();
       for (const w of afterRun) {
         if (seenAfter.has(w.id)) {
           setErrorMessage(`Duplicate after-run worker ID: ${w.id}`);
