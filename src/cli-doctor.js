@@ -2,13 +2,13 @@
 // fix. Used by people and by the queen-setup skill. Prints JSON; exits 1 when
 // something required is missing.
 import { execFile } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { getAdapterCommand, listAdapterMetadata } from './adapters/registry.js';
-import { AGENT_SKILL_DIRS } from './cli-install.js';
+import { AGENT_SKILL_DIRS, isManagedSkillCopy } from './cli-install.js';
 import { activePersonalityId } from './personality.js';
 import { commandInvocation, findExecutable, isWindows } from './platform.js';
 
@@ -26,13 +26,18 @@ async function version(command) {
 
 const realpath = (file) => { try { return realpathSync(file); } catch { return null; } };
 
-function skillLinks() {
+async function skillLinks() {
   const found = {};
   for (const [home, skills] of Object.entries(AGENT_SKILL_DIRS)) {
     if (!existsSync(path.join(os.homedir(), home))) continue;
     for (const skill of ['queen', 'queen-setup']) {
-      const target = realpath(path.join(os.homedir(), skills, skill));
-      (found[skill] ||= []).push({ home: `~/${skills}`, ok: Boolean(target) && target === realpath(path.join(repoRoot, 'skills', skill)) });
+      const installed = path.join(os.homedir(), skills, skill);
+      const target = realpath(installed);
+      let readable = false;
+      try { readable = Boolean(readFileSync(path.join(installed, 'SKILL.md'), 'utf8').trim()); } catch {}
+      const owned = Boolean(target) && (target === realpath(path.join(repoRoot, 'skills', skill)) ||
+        await isManagedSkillCopy(installed, skill));
+      (found[skill] ||= []).push({ home: `~/${skills}`, ok: readable && owned });
     }
   }
   return found;
@@ -85,7 +90,7 @@ export async function doctorCommand(args, { baseUrl, dataDir, request }) {
     } catch {}
   }
 
-  const links = skillLinks();
+  const links = await skillLinks();
   const queenHomes = (links.queen || []).filter((link) => link.ok).map((link) => link.home);
   const missing = (links.queen || []).filter((link) => !link.ok).map((link) => link.home);
   add('skills', queenHomes.length > 0 && !missing.length,
@@ -98,4 +103,3 @@ export async function doctorCommand(args, { baseUrl, dataDir, request }) {
   if (!ok) process.exitCode = 1;
   return true;
 }
-

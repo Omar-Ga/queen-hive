@@ -19,10 +19,14 @@ Supported: Linux and Windows (PowerShell). Not macOS.
 
 ## 1. Where things stand
 
-Run `queenctl doctor`. If it works, skip to step 4 and fix only what it
-reports. If `queenctl` is not found, check whether Queen is already cloned
-somewhere the user knows of; if so, run `node <repo>/src/cli.js doctor`
-instead and go to step 3.
+Run `queenctl doctor`. If Queen is installed, go to step 3, keeping existing
+configuration and fixing only what doctor reports. If `queenctl` is not found,
+read `.queen-install.json` beside this installed skill when present:
+`source_root` records the repository. Otherwise check whether Queen is already
+cloned somewhere the user knows of (a linked skill resolves inside
+`<repo>/skills/queen-setup`). Confirm `<repo>/src/cli.js` exists, then use
+`node <repo>/src/cli.js doctor` and go to step 3. If the source moved, locate
+it rather than guessing. Use the node invocation for subsequent commands too.
 
 Needed for installing:
 
@@ -61,9 +65,63 @@ queenctl install-skill
 This links two skills, `queen` (the orchestrator) and `queen-setup` (this
 file), into the skills folder of every agent it finds.
 For an agent that keeps skills elsewhere, add `--dir <that skills folder>`.
-The Queen needs an agent that can run terminal commands: the ChatGPT or
-Claude chat apps cannot, so use Codex, Claude Code, Antigravity or OpenCode. Tell the user to restart their agent
-afterwards so it sees the new skills.
+Queen needs an agent that can run terminal commands.
+
+### Customize this harness's waiting instructions
+
+Do this during setup, repair and updates, even if doctor already passes:
+
+1. Identify your current harness from your session context and inspect the
+   actual tools available to you, including their parameters and permitted
+   wait windows. Do not infer capabilities merely from a model or harness
+   name, or from the worker CLIs installed on the machine.
+2. Establish the dedicated skills folder that this harness actually loads.
+   Use the current skill's location and the harness's configuration or
+   documentation. A shared folder such as `~/.agents/skills` must not receive
+   harness-specific edits. If you cannot establish a dedicated folder,
+   leave the portable instructions intact and explain that customization
+   was skipped. Do not change global harness settings.
+3. Run `queenctl install-skill --dir "<dedicated skills folder>" --copy`.
+   This creates editable copies of both skills, converting Queen-owned
+   links and refreshing Queen-managed copies. It replaces previous local
+   edits. Read the receipt: proceed only if both copies installed/refreshed
+   successfully. Never use `--force` or remove an unrelated directory to
+   bypass a conflict. Do not edit through a symlink or junction into the
+   checkout; inspect the installed path before editing.
+4. Edit **the installed** `queen/SKILL.md`, replacing the text between
+   `<!-- queen-wait:start -->` and `<!-- queen-wait:end -->` with a concrete
+   waiting recipe for the tools exposed in your session. Keep the markers.
+   Write the actual tool names, parameters, session-handle handling and
+   longest wait windows permitted by those tools and your session's rules.
+   Preserve the rest of the skill, its references and its installation marker.
+   The agent performs this edit; the CLI only installs fresh copies.
+
+A suitable native tool must wait on the relevant terminal process or a real
+job completion signal. A tool that waits only for native subagents cannot
+wait for a Queen job. Do not create a subagent just to wait, invent tool
+support, or maintain a list of recipes for other harnesses.
+
+For a native process waiter, start `queenctl wait <job-id> --quiet` **once**
+with your terminal tool and retain its returned session handle. Then use
+the native continuation/wait tool on that same session, requesting the
+longest permitted window each time it yields. Codex's terminal session wait,
+when available, works this way: Queen's command bridges the Queen job ID to
+a process; the native tool waits on the process handle, not the Queen job ID.
+Do not start another waiter while the existing one is still running.
+
+If no suitable native waiting tool is exposed, keep the portable block.
+Whichever recipe you write must retain the original job ID, stay silent,
+recognize `succeeded`, `stopped`, `failed`, `canceled` and `interrupted` as
+terminal (only `succeeded` exits zero), and preserve monitoring recovery:
+continue a live waiter, and launch a replacement only after it ended or
+monitoring failed. Never resubmit, cancel or restart the service to recover.
+
+Read the edited file back. Review it against native waiting, unavailable
+native tools, and monitoring failure; ensure it preserves session ownership
+and all terminal states. This is an instruction review, not a real worker
+job or a model-quota test. Tell the user to restart their agent afterwards
+so it loads the refreshed instructions. Future sessions use the saved recipe;
+re-customize during setup or updates if the harness's tools change.
 
 ## 4. The service
 
@@ -116,10 +174,16 @@ npm install
 npm run build
 queenctl service stop
 queenctl service start
-queenctl doctor
 ```
 
 Stop refuses while jobs run; wait for them rather than forcing it.
+After pulling, read the fresh `skills/queen-setup/SKILL.md` from the checkout
+and follow its Skills step again: refresh the current harness's copies and
+reapply native waiting customization using the tools now available. Default
+linked installations update with the checkout; other harnesses' customized
+copies stay untouched until setup runs in those harnesses. Run
+`queenctl doctor` afterwards. Refresh replaces local skill edits before
+customization is reapplied.
 
 ## Safety to mention once
 

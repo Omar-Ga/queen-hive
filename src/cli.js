@@ -23,7 +23,7 @@ function usage() {
     '  queenctl submit <work-order.md> [--submission-id <id>] [--checks <file.json>] [--workflow <name-or-id>]\n' +
     '  queenctl doctor\n' +
     '  queenctl service start | stop [--force] | status\n' +
-    '  queenctl install-skill [--dir <skills-folder>]... [--force]\n' +
+    '  queenctl install-skill [--dir <skills-folder>]... [--copy] [--force]\n' +
     '  queenctl personality [show [<id>] | list | use <id>]\n' +
     '  queenctl agents | agent show <agent>\n' +
     '  queenctl templates | template show <template> [--adapter <type>]\n' +

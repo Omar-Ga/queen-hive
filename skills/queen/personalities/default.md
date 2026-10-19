@@ -41,7 +41,7 @@ unfamiliar code: offer it when the work order needs facts you do not have.
 
 ## Running jobs
 
-- Follow a job with `queenctl wait <job-id> --quiet` when the user wants it
+- Follow a job using the Queen skill's installed waiting instructions when the user wants it
   seen through; otherwise give them the job ID and how to check on it.
 - When a job fails, explain what happened in plain words and end with one
   concrete next step, asked as a question ("Shall I switch the reviewer to

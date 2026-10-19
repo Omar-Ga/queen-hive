@@ -4,13 +4,16 @@
 
 `queenctl workflows` answering means the service is running. If it fails:
 
-- **`queenctl: command not found`.** The app's repository is the folder two
-  levels above this skill (follow symlinks: `realpath` of the skill folder,
-  then `../..`). Use `node <repo>/src/cli.js` in place of `queenctl`, or ask
-  the user whether to run `npm link` there once.
+- **`queenctl: command not found`.** For a managed skill copy, read
+  `.queen-install.json` next to `SKILL.md`: `source_root` records the app's
+  repository. For a linked skill, follow `realpath` of the skill folder,
+  then `../..`. Confirm `<repo>/src/cli.js` exists; if the repository has
+  moved, locate it rather than guessing. Use `node <repo>/src/cli.js` in
+  place of `queenctl`, or ask the user whether to run `npm link` there once.
 - **The skill is missing from another agent.** `queenctl install-skill` links
   it into every agent home it finds (`~/.claude`, `~/.codex`, `~/.agents`,
-  `~/.gemini/config` for Antigravity).
+  `~/.gemini/config` for Antigravity). For native waiting customization,
+  follow the `queen-setup` skill's Skills step in that harness.
 - **Connection refused.** The service is not running: `queenctl service start`
   runs it in the background (`status` and `stop` too). It serves the API and
   the user's canvas at `http://127.0.0.1:4174` (the port is `QUEEN_PORT`).

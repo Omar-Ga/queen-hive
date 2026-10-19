@@ -39,7 +39,7 @@ Tell the user, once, what it means, as a short list covering every point:
    choice in the report.
 4. **Work order.** Write it in full (`references/work-orders.md`), including
    the verification commands.
-5. **Run.** Submit, then `queenctl wait <job-id> --quiet`. Do not narrate
+5. **Run.** Submit, then follow the Queen skill's installed waiting instructions. Do not narrate
    progress; one line that it is running is enough.
 6. **Check the evidence.** Read the final evaluator's report and confirm it
    covers every requirement. Treat anything without evidence as unverified.

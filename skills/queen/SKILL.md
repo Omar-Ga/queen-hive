@@ -56,7 +56,7 @@ host's own tools as usual.
    `queenctl submit <work-order.md> [--workflow <workflow>] [--checks <file>]`.
    Check the receipt's `project_root` and keep its `job_id`. Acceptance means
    queued, not done.
-5. **Wait** with `queenctl wait <job-id> --quiet`, silently (see the rules).
+5. **Wait** silently using **Installed waiting instructions** below.
 6. **Read and report.** Read the final evaluator's report and confirm it gives
    evidence for each requirement. Lead with the job's real status: a failed
    job is reported as failed first, with the cause in plain words and the
@@ -79,6 +79,21 @@ Read a reference when you reach the step it covers; do not load them all.
 `queenctl` with no arguments prints every command. Catalog contents, models,
 workflows and personalities always come from `queenctl`, never from memory.
 
+## Installed waiting instructions
+
+<!-- queen-wait:start -->
+Portable fallback: run `queenctl wait <job-id> --quiet` with the longest
+permitted terminal wait. Keep the job ID. If the terminal returns a live
+process/session handle, continue waiting on that same process using its
+documented continuation tool; do not launch a duplicate waiter. If no handle
+is available and the command has ended without a terminal result, resume
+`queenctl wait <job-id> --quiet` for that same job. Remain silent while waiting.
+Treat `succeeded`, `stopped`, `failed`, `canceled` and `interrupted` as terminal;
+only `succeeded` exits zero. A monitoring error is not a job failure: follow
+the recovery guidance in `references/monitoring.md`, keeping the original job
+ID and never resubmitting, canceling or restarting the service to recover.
+<!-- queen-wait:end -->
+
 ## Personalities
 
 `queenctl personality list` shows them and which is active;
@@ -89,13 +104,13 @@ for "autopilot" or to stop it, that is `use autopilot` or `use default`.
 
 ## Rules that do not bend
 
-- **Wait silently.** Every turn you take re-reads your whole conversation, so
-  turns spent on a running job are where quota goes. While a job runs, run
-  only `queenctl wait`: no `status`, `events`, `executions` or `git diff`
-  checks, no reading workers' files as they appear, no progress messages. If
-  your terminal tool returns before the job ends, run the same `wait` again
-  with the longest timeout the tool allows. With several jobs, wait on the
-  one submitted first.
+- **Wait silently.** Model wakeups while waiting consume quota. Follow
+  **Installed waiting instructions** with the longest permitted wait windows.
+  While a job runs, only wait: no `status`, `events`, `executions` or `git diff`
+  checks, no reading workers' files as they appear, no progress messages.
+  Preserve any live waiter session rather than launching it again. With
+  several jobs, wait on the one submitted first. Personalities use these
+  installed instructions too.
 - **Workers verify, you read their evidence.** The workflow's reviewers own
   tests, reviews and probes; a Coder's completion claim is not proof, the
   reviewers' evidence is. Do not rerun their checks or add review agents.

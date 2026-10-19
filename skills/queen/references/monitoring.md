@@ -2,7 +2,7 @@
 
 ```sh
 queenctl jobs [--status <status>] [--limit <n>]  # recent jobs: find one you lost track of
-queenctl wait <job-id> --quiet                   # block until finished; compact receipt
+queenctl wait <job-id> --quiet                   # portable waiter; see installed waiting instructions
 queenctl status <job-id>                         # full state now, without waiting
 queenctl summary <job-id>
 queenctl acceptance <job-id>                     # machine check results
@@ -36,8 +36,11 @@ shows what changed without reading files whole.
 
 ## While a job runs
 
-Only `queenctl wait` (see the rules). Use `status` or `events` only when the
-user asks how it is going, or when `wait` itself fails.
+Follow **Installed waiting instructions** in the installed Queen `SKILL.md`.
+Setup may have replaced the portable recipe with your harness's native
+process-wait tools. Keep the existing waiter session when a tool yields; a
+still-running response is not a reason to start another waiter. Use `status`
+or `events` only when the user asks how it is going, or monitoring itself fails.
 
 ## Terminal states
 
@@ -75,10 +78,12 @@ resubmit for those.
 
 ## When monitoring breaks
 
-A lost connection says nothing about the job. `queenctl wait <job-id>` again,
-or find the job with `queenctl jobs`. Do not resubmit and do not restart the
-service. If the service itself is down, tell the user; a job that was running
-will be marked `interrupted` when it comes back.
+A lost connection says nothing about the job. If the waiter is still alive,
+continue its native session. After the waiter has ended or monitoring has
+failed, follow the installed recipe to resume waiting for the same job ID;
+find a lost ID with `queenctl jobs`. Do not resubmit, cancel or restart the
+service to recover. If the service itself is down, tell the user; a job that
+was running will be marked `interrupted` when it comes back.
 
 ## Reporting to the user
 
