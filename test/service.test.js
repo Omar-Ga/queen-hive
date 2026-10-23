@@ -4617,6 +4617,7 @@ test('repair loop derives forward order, freezes config, resumes own sessions an
   const reviewer1=job.executions.find(e=>e.node_id === 'reviewer');
   assert.deepEqual(coder2.inputs.map(r=>r.node_id),['reviewer','prefix']);
   const captured=(await readFile(path.join(fx.root,'capture','executions.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(captured[1].args.includes('--new-project'),false);
   assert.equal(captured[3].args[captured[3].args.indexOf('--conversation')+1],coder1.session_id);assert.equal(captured[3].args.includes('--new-project'),false);
   assert.equal(coder2.inputs[0].execution_id,reviewer1.execution_id);assert.equal(coder2.inputs[0].purpose,'repair feedback');
   const detail=(await fx.request(`/v1/jobs/${job.job_id}/executions/${coder2.execution_id}`)).body;

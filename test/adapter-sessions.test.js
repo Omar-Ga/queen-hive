@@ -132,7 +132,7 @@ test('AGY fresh calls ignore legacy effort, preserve the selected model, and rep
   const fx = await fixture(t, 'agy', [ids.agy('agy-one'), { event: 'step_update', step_update: { id: 'step-one', usage: counters } }, { ...finals.agy, usage: counters }]);
   await fx.run({ model: 'gemini-3.8-flash-high', effort: 'low' });
   const args = await fx.args();
-  assert.ok(args.includes('--new-project'));
+  assert.ok(!args.includes('--new-project'));
   assert.ok(!args.includes('--effort'));
   assert.equal(args[args.indexOf('--model') + 1], 'gemini-3.8-flash-high');
   assert.equal(fx.usage[0].accounting_scope, 'execution');

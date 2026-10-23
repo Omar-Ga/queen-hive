@@ -5,7 +5,7 @@ import path from 'node:path';
 const real = process.env.QUALITY_REAL;
 const name = process.env.QUALITY_NAME;
 const args = process.argv.slice(2);
-const measured = (name === 'agy' && args[0] === '--new-project') || (name === 'codex' && args[0] === 'exec') || (name === 'opencode' && args[0] === 'run');
+const measured = (name === 'agy' && (args[0] === '--model' || args[0] === '--conversation' || args[0] === '--new-project')) || (name === 'codex' && args[0] === 'exec') || (name === 'opencode' && args[0] === 'run');
 let input = '';
 if (measured) for await (const part of process.stdin) input += part;
 

@@ -122,7 +122,7 @@ export function runAgy({ command, cwd, model, prompt, schemaPath, timeoutMs, tim
     let child;
     try {
       child = spawnCli(command, [
-        ...(resumeSessionId ? ['--conversation', resumeSessionId] : ['--new-project']),
+        ...(resumeSessionId ? ['--conversation', resumeSessionId] : []),
         '--model', model || 'gemini-3.8-flash-low', '--mode', 'accept-edits',
         '--input-format', 'stream-json', '--output-format', 'stream-json', '--print-timeout', timeoutLabel,
         ...(!getRecordedResult ? ['--json-schema', schemaPath] : []),

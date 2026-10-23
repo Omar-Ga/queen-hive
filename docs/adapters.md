@@ -53,8 +53,8 @@ observed ID must agree, including on resumed calls; changed IDs throw
 requires an identity before repeating a worker. No adapter selects the most
 recent session, forks a repair session, or retries a failed resume as fresh work.
 
-Codex uses `exec --sandbox danger-full-access resume ... <id> -`; AGY replaces
-`--new-project` with `--conversation <id>`; OpenCode adds `--session <id>` to
+Codex uses `exec --sandbox danger-full-access resume ... <id> -`; AGY passes
+`--conversation <id>` on resume; OpenCode adds `--session <id>` to
 `run --standalone`; Claude Code adds `--resume <id>` to `-p`. AGY selects its thinking level through the model ID; Queen never passes
 a separate AGY effort override. Legacy AGY effort fields are ignored on load
 and execution. Other adapter flags remain adapter-local.
