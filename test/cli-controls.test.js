@@ -158,16 +158,18 @@ test('CLI complete serializes summaries, file reports and blocked status with ex
 test('CLI quiet completion receipt omits history and points to durable evidence', async (t) => {
   const final = { execution_id: 'execution-final', node_id: 'final', status: 'succeeded', paths: { result: '/job/executions/final/result.md', output: '/job/executions/final/output' } };
   const fx = await fixture(t, () => ({ body: { job_id: 'job-1', status: 'succeeded', result: 'x'.repeat(4000), error: null,
+    before_run: { status: 'succeeded', decision: 'continue', result: 'Ready to proceed.' },
     project_root: '/app', workspace_path: '/job', work_order: 'large brief', executions: [final], node_runs: [final] } }));
   const outcome = await fx.run(['wait', 'job-1', '--quiet']);
   assert.equal(outcome.code, 0);
   assert.equal(outcome.stderr, '');
   const receipt = JSON.parse(outcome.stdout);
-  assert.equal(receipt.result.length, 2000);
+  assert.equal(receipt.result.length, 600);
   assert.equal(receipt.result_truncated, true);
   assert.deepEqual(receipt.final_execution, final);
   assert.equal(receipt.project_root, '/app');
   assert.equal(receipt.workspace_path, '/job');
+  assert.equal('before_run' in receipt, false);
   assert.ok(!('work_order' in receipt) && !('executions' in receipt) && !('node_runs' in receipt));
 });
 

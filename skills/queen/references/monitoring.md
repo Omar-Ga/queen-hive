@@ -3,7 +3,7 @@
 ```sh
 queenctl jobs [--status <status>] [--limit <n>]  # recent jobs: find one you lost track of
 queenctl wait <job-id> --quiet                   # portable waiter; see installed waiting instructions
-queenctl status <job-id>                         # full state now, without waiting
+queenctl status <job-id> [--quiet]                 # full state now, without waiting
 queenctl summary <job-id>
 queenctl acceptance <job-id>                     # machine check results
 queenctl executions <job-id>                     # every pass of every worker
@@ -14,7 +14,7 @@ queenctl cancel <job-id> --reason <text>
 
 ## Reading cheaply
 
-`wait --quiet` returns status, a summary of at most 2,000 characters, the
+`wait --quiet` returns status, a summary of at most 600 characters, the
 target and job folder paths, and the final execution's evidence paths. Start
 there. A truncated summary is marked `result_truncated`; the complete report is
 in the job folder.

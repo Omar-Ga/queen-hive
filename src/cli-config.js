@@ -57,7 +57,7 @@ function chainOrder(workflow) {
   return order.length === nodes.length ? order : nodes.map((node) => node.id);
 }
 
-function brief(workflow, { detail = false, defaultId } = {}) {
+export function brief(workflow, { detail = false, defaultId } = {}) {
   const worker = (node) => ({
     id: node.id, name: node.name, adapter: node.type, model: node.model || null,
     ...(node.effort ? { effort: node.effort } : {}), ...(node.variant ? { variant: node.variant } : {}),
@@ -152,6 +152,14 @@ export async function configCommand(command, args, { request, resolveWorkflow, r
     return { node: chain || after || before, afterRun: Boolean(after), beforeRun: Boolean(before) };
   };
 
+  if (command === 'workflows') {
+    if (args.length > 1 || (args.length === 1 && args[0] !== 'list')) return false;
+    const data = await request('/v1/workflows');
+    return print({
+      default_id: data.default_id,
+      workflows: (data.workflows || []).map((w) => brief(w, { defaultId: data.default_id })),
+    });
+  }
   if (command === 'agents' && args.length === 0) {
     const data = await request('/v1/catalog');
     return print({ agents: data.agents });

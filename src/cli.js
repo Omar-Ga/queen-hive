@@ -45,7 +45,7 @@ function usage() {
     '  queenctl skills | skills import <folder>\n' +
     '  queenctl jobs [--status <status>] [--limit <n>]\n' +
     '  queenctl wait <job-id> [--quiet]\n' +
-    '  queenctl status <job-id>\n' +
+    '  queenctl status <job-id> [--quiet]\n' +
     '  queenctl cancel <job-id> [--reason <text>]\n' +
     '  queenctl events <job-id> [--after <seq>] [--limit <n>]\n' +
     '  queenctl summary <job-id>\n' +
@@ -117,21 +117,79 @@ function printAcceptance(accepted, fallbackSubmissionId) {
   })}\n`);
 }
 
+function compactPaths(paths, status) {
+  if (!paths || typeof paths !== 'object') return undefined;
+  const out = {
+    ...(paths.result ? { result: paths.result } : {}),
+    ...(paths.output ? { output: paths.output } : {}),
+    ...(status === 'failed' && paths.stderr ? { stderr: paths.stderr } : {}),
+  };
+  return Object.keys(out).length ? out : undefined;
+}
+
+function compactExecution(ex) {
+  if (!ex || typeof ex !== 'object') return ex;
+  const paths = compactPaths(ex.paths, ex.status);
+  return {
+    execution_id: ex.execution_id,
+    ...(ex.sequence !== undefined ? { sequence: ex.sequence } : {}),
+    ...(ex.node_id ? { node_id: ex.node_id } : {}),
+    ...(ex.placement ? { placement: ex.placement } : {}),
+    ...(ex.pass !== undefined ? { pass: ex.pass } : {}),
+    ...(ex.attempt !== undefined && ex.attempt > 1 ? { attempt: ex.attempt } : {}),
+    ...(ex.retries ? { retries: ex.retries } : {}),
+    ...(ex.status ? { status: ex.status } : {}),
+    ...(ex.decision ? { decision: ex.decision } : {}),
+    ...(typeof ex.duration_ms === 'number' ? { duration_ms: ex.duration_ms } : {}),
+    ...(ex.error ? { error: String(ex.error).slice(0, 600) } : {}),
+    ...(ex.error_category ? { error_category: ex.error_category } : {}),
+    ...(paths ? { paths } : {}),
+  };
+}
+
+function compactBeforeRun(before, jobStatus, brief) {
+  if (!before || typeof before !== 'object') return undefined;
+  if (before.skipped_at_submission) {
+    return { status: 'skipped', skipped_at_submission: true };
+  }
+  if (jobStatus === 'stopped' || before.status === 'failed' || before.decision === 'stop') {
+    return {
+      status: before.status,
+      ...(before.decision ? { decision: before.decision } : {}),
+      ...(before.error ? { error: brief(before.error) } : {}),
+      ...(before.paths?.result ? { result_path: before.paths.result } : {}),
+    };
+  }
+  return undefined;
+}
+
 function printFinal(job, { compact = false } = {}) {
   if (compact) {
     const last = job.executions?.at(-1);
-    const brief = (value) => typeof value === 'string' ? value.slice(0, 2000) : value;
-    process.stdout.write(`${JSON.stringify({ job_id: job.job_id, status: job.status,
-      result: brief(job.result), error: brief(job.error),
-      ...(typeof job.result === 'string' && job.result.length > 2000 ? { result_truncated: true } : {}),
-      ...(typeof job.error === 'string' && job.error.length > 2000 ? { error_truncated: true } : {}),
-      project_root: job.project_root, workspace_path: job.workspace_path,
-      acceptance_status: job.acceptance_status,
+    const brief = (value) => typeof value === 'string' ? value.slice(0, 600) : value;
+    const beforeRun = compactBeforeRun(job.before_run, job.status, brief);
+    const finalPaths = last?.paths ? compactPaths(last.paths, last.status) : undefined;
+    process.stdout.write(`${JSON.stringify({
+      job_id: job.job_id,
+      status: job.status,
+      ...(job.result != null ? { result: brief(job.result) } : {}),
+      ...(typeof job.result === 'string' && job.result.length > 600 ? { result_truncated: true } : {}),
+      ...(job.error != null ? { error: brief(job.error) } : {}),
+      ...(typeof job.error === 'string' && job.error.length > 600 ? { error_truncated: true } : {}),
+      ...(job.project_root ? { project_root: job.project_root } : {}),
+      ...(job.workspace_path ? { workspace_path: job.workspace_path } : {}),
+      ...(job.acceptance_status && job.acceptance_status !== 'not_configured' ? { acceptance_status: job.acceptance_status } : {}),
       ...(job.loop ? { loop: { status: job.loop.status, pass: job.loop.pass, max_passes: job.loop.max_passes } } : {}),
-      ...(job.before_run ? { before_run: { ...job.before_run, result: brief(job.before_run.result), staged_report: brief(job.before_run.staged_report), handoff: undefined } } : {}),
+      ...(beforeRun ? { before_run: beforeRun } : {}),
       ...(job.after_run_warnings?.length ? { after_run_warning_count: job.after_run_warnings.length } : {}),
-      ...(last ? { final_execution: { execution_id: last.execution_id, node_id: last.node_id,
-        status: last.status, paths: last.paths } } : {}),
+      ...(last ? {
+        final_execution: {
+          execution_id: last.execution_id,
+          node_id: last.node_id,
+          status: last.status,
+          ...(finalPaths ? { paths: finalPaths } : {}),
+        },
+      } : {}),
     })}\n`);
     process.exitCode = job.status === 'succeeded' ? 0 : 1;
     return;
@@ -154,7 +212,7 @@ function printFinal(job, { compact = false } = {}) {
     workspace_path: job.workspace_path,
     loop: job.loop,
     active_execution_id: job.active_execution_id,
-    ...(Array.isArray(job.executions) ? { executions: job.executions } : {}),
+    ...(Array.isArray(job.executions) ? { executions: job.executions.map(compactExecution) } : {}),
   })}\n`);
   // A job still queued or running is not a failure.
   process.exitCode = job.status === 'succeeded' || !TERMINAL_STATUSES.has(job.status) ? 0 : 1;
@@ -216,7 +274,7 @@ try {
     process.stderr.write(`Accepted job ${accepted.job_id}\n`);
     process.stderr.write(`Follow with: queenctl wait ${accepted.job_id}\n`);
     printAcceptance(accepted, submissionId);
-  } else if (['workflow', 'agents', 'agent', 'templates', 'template', 'jobs', 'skills'].includes(command)) {
+  } else if (['workflow', 'workflows', 'agents', 'agent', 'templates', 'template', 'jobs', 'skills'].includes(command)) {
     if (await configCommand(command, args, { request, resolveWorkflow, readJsonFile }) === false) usage();
   } else if (command === 'doctor') {
     if (await doctorCommand(args, { baseUrl, dataDir, request }) === false) usage();
@@ -238,11 +296,22 @@ try {
     if (adapter) query.set('type', adapter);
     if (refresh) query.set('refresh', '1');
     const data = await request(`/v1/${command}${query.size ? `?${query}` : ''}`);
-    process.stdout.write(`${JSON.stringify(data)}\n`);
-  } else if (command === 'workflows') {
-    if (args.length > 1 || (args.length === 1 && args[0] !== 'list')) usage();
-    const data = await request('/v1/workflows');
-    process.stdout.write(`${JSON.stringify(data)}\n`);
+    if (command === 'models' && data && typeof data === 'object') {
+      const compactModel = (m) => {
+        if (!m || typeof m !== 'object' || !m.id) return m;
+        const levels = m.efforts?.length ? m.efforts : m.variants?.length ? m.variants : null;
+        return levels ? `${m.id}@(${levels.join('|')})` : m.id;
+      };
+      const out = {};
+      for (const [k, v] of Object.entries(data)) {
+        if (k === 'cached_at') continue;
+        if (k === 'errors' && v && typeof v === 'object' && Object.keys(v).length === 0) continue;
+        out[k] = Array.isArray(v) ? v.map(compactModel) : v;
+      }
+      process.stdout.write(`${JSON.stringify(out)}\n`);
+    } else {
+      process.stdout.write(`${JSON.stringify(data)}\n`);
+    }
   } else if (command === 'wait') {
     const quiet = args.includes('--quiet');
     const positional = args.filter((arg) => arg !== '--quiet');
@@ -250,10 +319,12 @@ try {
     if (!jobId || jobId.startsWith('-') || positional.length !== 1 || args.length !== (quiet ? 2 : 1)) usage();
     printFinal(await waitFor(jobId, { quiet }), { compact: quiet });
   } else if (command === 'status') {
-    const jobId = args[0];
-    if (!jobId || args.length !== 1) usage();
+    const quiet = args.includes('--quiet');
+    const positional = args.filter((arg) => arg !== '--quiet');
+    const jobId = positional[0];
+    if (!jobId || jobId.startsWith('-') || positional.length !== 1 || args.length !== (quiet ? 2 : 1)) usage();
     const job = await request(`/v1/jobs/${encodeURIComponent(jobId)}`);
-    printFinal(job);
+    printFinal(job, { compact: quiet });
   } else if (command === 'cancel') {
     const jobId = args[0];
     if (!jobId || args[0].startsWith('-')) usage();
@@ -294,7 +365,13 @@ try {
     const jobId = args[0];
     if (!jobId || args.length !== 1) usage();
     const summary = await request(`/v1/jobs/${encodeURIComponent(jobId)}/summary`);
-    process.stdout.write(`${JSON.stringify(summary)}\n`);
+    const { executions, after_run_runs, job_dir, queue_position, wait_reason, ...rest } = summary;
+    if (rest.before_run && typeof rest.before_run === 'object') {
+      rest.before_run = compactExecution(rest.before_run);
+    }
+    if (Array.isArray(rest.after_run_nodes) && rest.after_run_nodes.length === 0) delete rest.after_run_nodes;
+    if (Array.isArray(rest.after_run_warnings) && rest.after_run_warnings.length === 0) delete rest.after_run_warnings;
+    process.stdout.write(`${JSON.stringify(rest)}\n`);
     process.exitCode = summary.status === 'succeeded' ? 0 : 1;
   } else if (command === 'acceptance') {
     const jobId = args[0];
@@ -306,12 +383,17 @@ try {
       acceptance_status: job.acceptance_status || 'not_configured',
       acceptance_results: job.acceptance_results || [],
     };
-    process.stdout.write(`${JSON.stringify(output, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify(output)}\n`);
   } else if (command === 'executions' || command === 'execution') {
     const [jobId, executionId] = args;
     if (!jobId || args.length !== (command === 'execution' ? 2 : 1) || (command === 'execution' && !executionId)) usage();
     const route = `/v1/jobs/${encodeURIComponent(jobId)}/executions${executionId ? `/${encodeURIComponent(executionId)}` : ''}`;
-    process.stdout.write(`${JSON.stringify(await request(route))}\n`);
+    const data = await request(route);
+    if (command === 'executions' && Array.isArray(data?.executions)) {
+      process.stdout.write(`${JSON.stringify({ ...data, executions: data.executions.map(compactExecution) })}\n`);
+    } else {
+      process.stdout.write(`${JSON.stringify(data)}\n`);
+    }
   } else if (command === 'handoff' || command === 'complete' || (command === 'loop' && args[0] === 'complete') || command === 'before-run') {
     const beforeRun = command === 'before-run';
     if (beforeRun && !['continue', 'stop'].includes(args[0])) usage();
@@ -385,8 +467,7 @@ try {
       body: JSON.stringify(body),
     });
 
-    process.stderr.write(`${beforeRun ? 'Before-run decision recorded (pending execution success)' : complete ? 'Loop completion' : finish ? 'Worker completion' : 'Handoff'} delivered for node '${nodeId}' in job '${jobId}'.\n`);
-    process.stdout.write(`${JSON.stringify(receipt)}\n`);
+    process.stdout.write(`${JSON.stringify({ ok: true, ...(receipt.execution_id ? { execution_id: receipt.execution_id } : {}) })}\n`);
   } else {
     usage();
   }
