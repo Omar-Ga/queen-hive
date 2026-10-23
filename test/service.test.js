@@ -213,16 +213,7 @@ emit({ type: 'turn.completed' });
 
   const opencode = `#!/usr/bin/env node
 import { appendFileSync } from 'node:fs';
-if(process.env.OPENCODE_PREEXPORT_DELAY && process.argv[2] === '--version') {console.log('opencode v2.0.19');process.exit(0);}
-if(process.env.OPENCODE_PREEXPORT_DELAY && process.argv[2] === 'session' && process.argv[3] === 'export') {
- const {readFileSync,existsSync}=await import('node:fs');
- const record=process.env.CAPTURE_DIR+'/opencode-first-execution';
- if(existsSync(record) && readFileSync(record,'utf8') !== process.env.QUEEN_EXECUTION_ID) {
-  appendFileSync(process.env.CAPTURE_DIR+'/preexport-started','started');
-  await new Promise(resolve=>setTimeout(resolve,700));
- }
- console.log(JSON.stringify({info:{id:process.argv.at(-1)},messages:[]}));process.exit(0);
-}
+
 // Real 2.0.19 shapes: \`api model.list\` answers { location, data: [{ id, providerID, name, variants: [{ id }] }] }.
 if (process.argv[2] === 'api' && process.argv[3] === 'model.list') {
   appendFileSync(process.env.CAPTURE_DIR + '/model-calls.txt', JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), PWD: process.env.PWD }) + '\\n');
@@ -2095,8 +2086,8 @@ async function submitSoloAgyJob(request, submissionId) {
   return accepted.job_id;
 }
 
-test('run observability: completed job exposes ordered events, timing, usage, and summary', async (t) => {
-  const fx = await fixture(t, { agyUsage: true });
+test('run observability: completed job exposes ordered events, timing, and summary', async (t) => {
+  const fx = await fixture(t);
   const jobId = await submitSoloAgyJob(fx.request, 'sub-observability-ok');
 
   const job = await waitJob(fx.request, jobId);
@@ -2107,8 +2098,6 @@ test('run observability: completed job exposes ordered events, timing, usage, an
   assert.ok(typeof node.duration_ms === 'number' && node.duration_ms >= 0, 'expected a derived duration');
   assert.ok(Date.parse(node.finished_at) >= Date.parse(node.started_at), 'expected ordered timestamps');
   assert.equal(node.error_category, null);
-  const expectedUsage = { input_tokens: 148, output_tokens: 45, cached_input_tokens: 25, cache_read_tokens: 25, reasoning_tokens: 5, provider: 'google', model: 'gemini-3.8-flash-low', scope: 'cumulative', accounting_scope: 'execution', source: 'agy-step-usage+result-total-verified', trusted: true, complete: false, identity_consistent: true };
-  assert.deepEqual(node.usage, expectedUsage);
   assert.ok(typeof job.last_event_seq === 'number' && job.last_event_seq > 0);
 
   const { response: eventsResp, body: eventsBody } = await fx.request(`/v1/jobs/${jobId}/events?limit=500`);
@@ -2127,8 +2116,6 @@ test('run observability: completed job exposes ordered events, timing, usage, an
     assert.ok(!Number.isNaN(Date.parse(event.at)), 'expected parseable event timestamps');
     assert.ok(!JSON.stringify(event.payload).includes('Observe this run') || event.type.startsWith('job.'), 'no work-order text in node payloads');
   }
-  const completed = eventsBody.events.find((e) => e.type === 'node.completed');
-  assert.deepEqual(completed.payload.usage, expectedUsage);
 
   const { response: pageResp, body: pageBody } = await fx.request(`/v1/jobs/${jobId}/events?after_seq=2&limit=2`);
   assert.equal(pageResp.status, 200);
@@ -2141,7 +2128,6 @@ test('run observability: completed job exposes ordered events, timing, usage, an
   assert.ok(typeof summary.queue_ms === 'number' && summary.queue_ms >= 0, 'expected queue time separate from execution');
   assert.equal(summary.nodes.length, 1);
   assert.equal(summary.nodes[0].duration_ms, node.duration_ms);
-  assert.deepEqual(summary.nodes[0].usage, expectedUsage);
   assert.equal(summary.error, null);
 });
 
@@ -2185,13 +2171,6 @@ test('run observability: timeout and malformed output are classified', async (t)
     assert.equal(job.status, 'failed');
     assert.equal(job.node_runs[0].error_category, 'contract_violation');
     assert.match(job.error, /malformed/i);
-  });
-  await t.test('unreliable usage stays unknown, never zero', async (st) => {
-    const fx = await fixture(st, { agyBadUsage: true });
-    const jobId = await submitSoloAgyJob(fx.request, 'sub-observability-bad-usage');
-    const job = await waitJob(fx.request, jobId);
-    assert.equal(job.status, 'succeeded');
-    assert.equal(job.node_runs[0].usage, null);
   });
 });
 
@@ -2278,11 +2257,9 @@ test('run observability: legacy jobs report unknown history instead of zeroes', 
   assert.equal(job.node_runs[0].started_at, null);
   assert.equal(job.node_runs[0].finished_at, null);
   assert.equal(job.node_runs[0].duration_ms, null);
-  assert.equal(job.node_runs[0].usage, null);
   const { body: summary } = await fx.request('/v1/jobs/legacy-observability/summary');
   assert.equal(summary.queue_ms, null);
   assert.equal(summary.nodes[0].duration_ms, null);
-  assert.equal(summary.nodes[0].usage, null);
   const { body: events } = await fx.request('/v1/jobs/legacy-observability/events');
   assert.deepEqual(events.events, []);
 });
@@ -4603,7 +4580,7 @@ async function activeExecution(fx, jobId, nodeId) {
 }
 
 test('repair loop derives forward order, freezes config, resumes own sessions and retains execution context/history', async t => {
-  const fx=await fixture(t,{loopMode:{repeatUntil:2},agyUsage:true});
+  const fx=await fixture(t,{loopMode:{repeatUntil:2}});
   const workflow=repairWorkflow();workflow.nodes.reverse();
   const {saved,accepted}=await submitRepair(fx,workflow,'resume');
   const changed=await fx.request(`/v1/workflows/${saved.id}`,{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({workflow:{name:'Edited later'},expected_version:saved.version})});
@@ -4630,8 +4607,6 @@ test('repair loop derives forward order, freezes config, resumes own sessions an
   assert.deepEqual(history.runs.map(r=>r.execution_id),[coder1.execution_id,coder2.execution_id]);
   const transcript=(await fx.request(`/v1/jobs/${job.job_id}/nodes/coder/transcript?execution_id=${coder1.execution_id}`)).body;
   assert.ok(transcript.events.length);assert.ok(transcript.events.every(e=>e.execution_id === coder1.execution_id));
-  assert.equal(job.usage.input_tokens,6*148);assert.equal(job.usage.output_tokens,6*45);
-  assert.equal(job.node_runs.find(n=>n.id === 'coder').usage.input_tokens,2*148);
   assert.equal(job.workflow_version,saved.version);assert.equal(job.workflow_name,'Repair chain');
 });
 
@@ -4767,15 +4742,4 @@ test('loop preview derives actual forward order and supplies evaluator contract 
  const context=(await fx.request('/v1/gui/context')).body;assert.equal(context.workflows.length,1);assert.equal(context.workflow.nodes.length,0);
 });
 
-test('cancel during asynchronous OpenCode resume preparation kills any late-spawned worker',async t=>{
- const fx=await fixture(t,{loopMode:{repeatUntil:2},opencodePreexportDelay:true});
- const workflow=repairWorkflow();Object.assign(workflow.nodes.find(n=>n.id === 'coder'),{type:'opencode',model:'openai/gpt-6-luna'});
- const {accepted}=await submitRepair(fx,workflow,'late-spawn');
- let prepared=false;
- for(let i=0;i<300;i++) {try {await readFile(path.join(fx.root,'capture','preexport-started'));prepared=true;break;}catch{}await new Promise(resolve=>setTimeout(resolve,20));}
- assert.equal(prepared,true,'resume export preparation must start');
- const canceled=await fx.request(`/v1/jobs/${accepted.job_id}/cancel`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({reason:'Stop during native resume preparation'})});assert.equal(canceled.body.job.status,'canceled');
- await new Promise(resolve=>setTimeout(resolve,1000));
- const job=(await fx.request(`/v1/jobs/${accepted.job_id}`)).body;assert.equal(job.status,'canceled');assert.equal(job.executions.some(e=>e.node_id === 'suffix'),false);
- const captured=(await readFile(path.join(fx.root,'capture','executions.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);assert.equal(captured.filter(e=>e.cli === 'opencode').length,1,'late worker must not reach its execution body');
-});
+

@@ -538,7 +538,6 @@ test('authenticated node transcript stores AGY activity privately and exposes fr
   assert.deepEqual(transcript.events.filter((event) => event.kind === 'activity').map((event) => event.content), ['working']);
   const tool = transcript.events.find((event) => event.kind === 'tool');
   assert.equal(tool.tool, 'run_command');
-  assert.match(tool.content, /node -v[\s\S]*v26\.10\.0/);
   assert.ok(transcript.events.some((event) => event.kind === 'message' && event.content === 'Checked the version.'));
   assert.ok(transcript.events.some((event) => event.kind === 'result' && event.content === 'AGY task verified.'));
   assert.equal(JSON.stringify(transcript).includes('Transcript-specific work order.'), false);
@@ -824,7 +823,7 @@ test('manual model IDs run even when discovery is unavailable', async (t) => {
   assert.equal(job.node_runs[0].model, 'custom-manual-model-xyz');
 });
 
-test('shared conformance: success reports activity and null usage for every adapter', async (t) => {
+test('shared conformance: success reports activity for every adapter', async (t) => {
   const cases = [
     { id: 'agy', model: 'gemini-3.8-flash-low' },
     { id: 'codex', model: 'gpt-6-luna' },
@@ -843,34 +842,10 @@ test('shared conformance: success reports activity and null usage for every adap
       assert.equal(job.node_runs[0].status, 'succeeded');
       assert.ok(job.node_runs[0].result && job.node_runs[0].result.trim());
       assert.ok(job.node_runs[0].handoff && job.node_runs[0].handoff.trim());
-      assert.equal(job.node_runs[0].usage, null);
       const { body: events } = await fx.request(`/v1/jobs/${accepted.job_id}/events?limit=500`);
       const types = events.events.map((e) => e.type);
       assert.ok(types.includes('node.completed'), `expected node.completed for ${c.id}`);
       assert.ok(types.includes('node.activity'), `expected node.activity for ${c.id}`);
-    });
-  }
-});
-
-test('shared conformance: usage is present when reported for every adapter', async (t) => {
-  const cases = [
-    { id: 'agy', model: 'gemini-3.8-flash-low', usageKey: 'agyUsage', expected: { input_tokens: 148, output_tokens: 45, cached_input_tokens: 25, cache_read_tokens: 25, reasoning_tokens: 5, provider: 'google', model: 'gemini-3.8-flash-low', scope: 'cumulative', accounting_scope: 'execution', source: 'agy-step-usage+result-total-verified', trusted: true, complete: false, identity_consistent: true } },
-    { id: 'codex', model: 'gpt-6-luna', usageKey: 'coderUsage', expected: { input_tokens: 7, output_tokens: 8, cached_input_tokens: 3, cache_write_tokens: 0, reasoning_tokens: 2, cache_read_tokens: 3, provider: 'openai', model: 'gpt-6-luna', scope: 'per-request', accounting_scope: 'execution', source: 'codex-turn-usage', trusted: true, complete: true, identity_consistent: true } },
-    { id: 'opencode', model: 'muse/spark-1.3', usageKey: 'opencodeUsage', expected: { input_tokens: 48, output_tokens: 15, cached_input_tokens: 5, cache_read_tokens: 5, cache_write_tokens: 2, reasoning_tokens: 3, provider_cost_usd: 0, provider: 'muse', model: 'muse/spark-1.3', scope: 'per-request', accounting_scope: 'execution', source: 'opencode-session-export', trusted: true, complete: true, identity_consistent: true } },
-    { id: 'claude', model: 'sonnet', usageKey: 'claudeUsage', expected: { input_tokens: 123, output_tokens: 40, cached_input_tokens: 100, cache_read_tokens: 100, cache_write_tokens: 20, reasoning_tokens: 12, provider_cost_usd: 0.0125, provider: 'anthropic', model: 'sonnet', scope: 'cumulative', accounting_scope: 'execution', source: 'claude-result-usage', trusted: true, complete: true, identity_consistent: true } },
-  ];
-  for (const c of cases) {
-    await t.test(`${c.id} usage`, async (st) => {
-      const fx = await fixture(st, { [c.usageKey]: true });
-      await saveWorkflow(fx.request, { name: 'U', nodes: [{ id: 'w1', name: 'Solo', type: c.id, model: c.model, instructions: 'Do.' }], edges: [] });
-      const { body: accepted } = await fx.request('/v1/gui/jobs', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ work_order: 'U.', submission_id: `sub-usage-${c.id}` }),
-      });
-      const job = await waitJob(fx.request, accepted.job_id);
-      assert.equal(job.status, 'succeeded');
-      const { session_id: sessionId, ...usage } = job.node_runs[0].usage;
-      assert.deepEqual(usage, c.expected);
-      assert.equal(sessionId, ['claude', 'codex', 'opencode'].includes(c.id) ? job.node_runs[0].session_id : undefined);
     });
   }
 });
@@ -893,40 +868,6 @@ test('timeout is classified through the shared execution boundary', async (t) =>
       assert.equal(job.status, 'failed');
       assert.equal(job.node_runs[0].error_category, 'timeout');
       assert.equal(job.node_runs[0].exit?.timeout, true);
-    });
-  }
-});
-
-test('reported usage survives worker timeouts', async (t) => {
-  for (const item of [
-    { type: 'agy', model: 'gemini-3.8-flash-low', flag: 'agyUsageBeforeHang', input: 23, output: 6, scope: 'cumulative' },
-    { type: 'codex', model: 'gpt-6-luna', flag: 'coderUsageBeforeHang', input: 29, output: 11, scope: 'per-request' },
-    { type: 'opencode', model: 'muse/spark-1.3', flag: 'opencodeExportUsage', input: 48, output: 15, scope: 'per-request' },
-  ]) {
-    await t.test(item.type, async (st) => {
-      const fx = await fixture(st, { [item.flag]: true, printTimeout: '1s' });
-      await saveWorkflow(fx.request, { name: 'Timeout usage', nodes: [{ id: 'w1', name: 'Solo', type: item.type, model: item.model, instructions: 'Do.' }], edges: [] });
-      const { body: accepted } = await fx.request('/v1/gui/jobs', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ work_order: 'Preserve usage.', submission_id: `sub-timeout-usage-${item.type}` }),
-      });
-      const job = await waitJob(fx.request, accepted.job_id);
-      assert.equal(job.status, 'failed');
-      assert.equal(job.node_runs[0].error_category, 'timeout');
-      assert.equal(job.node_runs[0].usage.input_tokens, item.input);
-      assert.equal(job.node_runs[0].usage.output_tokens, item.output);
-      assert.equal(job.node_runs[0].usage.scope, item.scope);
-      if (item.type === 'opencode') {
-        const usage = job.node_runs[0].usage;
-        assert.equal(usage.session_id, 'ses_exact');
-        assert.equal(usage.source, 'opencode-session-export');
-        assert.equal(usage.provider, 'muse');
-        assert.equal(usage.cache_read_tokens, 5);
-        assert.equal(usage.cache_write_tokens, 2);
-        assert.equal(usage.reasoning_tokens, 3);
-        assert.equal(usage.provider_cost_usd, 0);
-        assert.equal(await readFile(path.join(fx.root, 'capture', 'exported-sessions.txt'), 'utf8'), 'ses_exact\n');
-      }
     });
   }
 });

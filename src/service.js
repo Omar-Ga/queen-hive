@@ -24,7 +24,6 @@ import {
 } from './adapters/registry.js';
 import { createSseSink } from './sse-client.js';
 import { killProcessGroup, killProcessTree, processGroupAlive } from './proc.js';
-import { aggregateUsageSamples } from './usage.js';
 import { buildBeforeRunPrompt, buildWorkerPrompt, prepareExecutionContext, publishExecutionOutputs } from './context.js';
 import { agentSummary, agentWorker, byOrder, loadCatalog, templateSummary, templateWorkflow } from './catalog.js';
 import { personalityListing, setActivePersonality } from './personality.js';
@@ -258,7 +257,7 @@ function persistExecution(jobId, run) {
  if (!run?.execution_id) return;
  const stored=db.prepare('SELECT run_json FROM node_executions WHERE execution_id = ?').get(run.execution_id);
  const previous=parseJson(stored?.run_json);
- if(previous) run={...previous,...run,paths:run.paths || previous.paths,inputs:run.inputs || previous.inputs,input_refs:run.input_refs || previous.input_refs,session_id:run.session_id || previous.session_id,usage:run.usage || previous.usage,session_usage:run.session_usage || previous.session_usage};
+ if(previous) run={...previous,...run,paths:run.paths || previous.paths,inputs:run.inputs || previous.inputs,input_refs:run.input_refs || previous.input_refs,session_id:run.session_id || previous.session_id};
  if(previous && previous.status !== 'running' && run.status === 'running') run={...run,status:previous.status,error:previous.error,error_category:previous.error_category,finished_at:previous.finished_at,duration_ms:previous.duration_ms};
  db.prepare('UPDATE node_executions SET run_json = ? WHERE execution_id = ? AND job_id = ?').run(JSON.stringify(run),run.execution_id,jobId);
 }
@@ -266,7 +265,6 @@ function parseJson(value, fallback=null) { try { return value ? JSON.parse(value
 function executionSummary({result,handoff,...execution}) { return execution; }
 function jobRuntime(row) {
  const executions=executionsFor(row.job_id);
- const known=executions.filter(e => e.usage?.accounting_scope === 'execution').map(e => {const value={...e.usage};delete value.model;delete value.provider;delete value.session_id;value.scope='per-request';return {value,sampleId:e.execution_id};});
  const beforeSnapshot=parseJson(row.before_run_snapshot_json);
  const beforeRun=executions.find(e=>e.placement === 'before-run');
  const staged=beforeRun ? controlsFor(row.job_id,beforeRun.execution_id).find(c=>c.kind === 'before-run') : null;
@@ -274,8 +272,7 @@ function jobRuntime(row) {
  const before=skipped ? {id:skipped.id,name:skipped.name,status:'skipped',skipped_at_submission:true,reason:'Skipped at submission (--skip-before-run).'} : beforeSnapshot ? {...(beforeRun || {id:beforeSnapshot.id,name:beforeSnapshot.name,status:['queued','running'].includes(row.status) ? 'pending' : 'skipped'}),
    staged_decision:staged?.decision || null,staged_report:beforeRun?.decision ? null : staged?.report || null} : null;
  return {before_run:before,executions:executions.map(executionSummary), active_execution_id:row.active_execution_id || null, loop:parseJson(row.loop_state_json), workflow_version:row.workflow_version || null,
- job_dir:path.join(dataDir,'jobs',row.job_id),workspace_path:path.join(dataDir,'jobs',row.job_id),
- usage:aggregateUsageSamples(known),usage_incomplete:executions.some(e => !e.usage || e.usage.accounting_scope !== 'execution')};
+ job_dir:path.join(dataDir,'jobs',row.job_id),workspace_path:path.join(dataDir,'jobs',row.job_id)};
 }
 const MAX_TRANSCRIPT_EVENTS = 500;
 const MAX_TRANSCRIPT_EVENT_CHARS = 12_000;
@@ -1139,12 +1136,6 @@ function sanitizeCancelReason(value) {
   return text.length <= MAX_CANCEL_REASON_CHARS ? text : `${text.slice(0, MAX_CANCEL_REASON_CHARS)}…[truncated]`;
 }
 
-// Accept usage figures only when the adapter reports reliable non-negative
-// integers; anything else stays null ("unavailable", never zero-filled).
-function normalizeUsage(value, metadata = {}) {
-  return aggregateUsageSamples(value ? [value] : [], metadata);
-}
-
 function finishNodeTiming(node) {
   node.finished_at = new Date().toISOString();
   if (node.started_at) {
@@ -1525,7 +1516,6 @@ function summarizeNodeRun(node) {
     duration_ms: typeof node.duration_ms === 'number' ? node.duration_ms : null,
     exit: node.exit && typeof node.exit === 'object' ? node.exit : null,
     error_category: node.error_category || null,
-    usage: node.usage || null,
     handoff_present: Boolean(node.handoff),
   };
 }
@@ -1535,7 +1525,7 @@ function buildJobSummary(row) {
   const nodes = (Array.isArray(nodeRuns) ? nodeRuns : []).map(summarizeNodeRun);
   if (nodes.length === 0) {
     // Legacy jobs predate node_runs_json: report the same readable shape as
-    // publicJob, with timing/usage unknown (null, never zero).
+    // publicJob, with timing unknown (null, never zero).
     let discResult = null;
     if (row.result_json) {
       try { discResult = JSON.parse(row.result_json); } catch { discResult = row.result_json; }
@@ -1554,7 +1544,6 @@ function buildJobSummary(row) {
       duration_ms: null,
       exit: null,
       error_category: null,
-      usage: null,
     }));
     if (row.run_coder) {
       nodes.push(summarizeNodeRun({
@@ -1571,7 +1560,6 @@ function buildJobSummary(row) {
         duration_ms: null,
         exit: null,
         error_category: null,
-        usage: null,
       }));
     }
   }
@@ -1601,7 +1589,6 @@ function buildJobSummary(row) {
     finished_at: r.finished_at || null,
     duration_ms: typeof r.duration_ms === 'number' ? r.duration_ms : null,
     error_category: r.error_category || null,
-    usage: r.usage || null,
     handoff_present: false,
   }));
   return {
@@ -3486,7 +3473,6 @@ function publicJob(row) {
       duration_ms: null,
       exit: null,
       error_category: null,
-      usage: null,
     };
     nodeRuns = [discoveryNode];
     if (row.run_coder) {
@@ -3504,19 +3490,10 @@ function publicJob(row) {
         duration_ms: null,
         exit: null,
         error_category: null,
-        usage: null,
       });
     }
   }
 
-  nodeRuns=nodeRuns.map(node=>{
-    const history=executionsFor(row.job_id).filter(e=>e.node_id === node.id);
-    if(!history.length) return node;
-    const latest=history.at(-1);
-    if(history.length === 1) return {...node,usage:latest.usage || null,session_usage:latest.session_usage || null};
-    const known=history.filter(e=>e.usage?.accounting_scope === 'execution').map(e=>({...e.usage,scope:'per-request',sample_id:e.execution_id}));
-    return {...node,usage:aggregateUsageSamples(known,{adapter:node.type,model:node.model}),usage_incomplete:history.some(e=>!e.usage || e.usage.accounting_scope !== 'execution')};
-  });
   const nodes = {};
   for (const nr of nodeRuns) {
     nodes[nr.id] = nr;
@@ -3867,7 +3844,6 @@ function commitAfterRunCountAndDueState(jobId, workflowId, projectRoot, snapshot
       finished_at: null,
       duration_ms: null,
       exit: null,
-      usage: null,
     }));
     db.prepare('UPDATE jobs SET activity = ?, node_runs_json = ?, after_run_runs_json = ?, updated_at = ? WHERE job_id = ?')
       .run('Main chain succeeded; evaluating after-run workers', JSON.stringify(nodeRuns), JSON.stringify(afterRuns), new Date().toISOString(), jobId);
@@ -4029,7 +4005,7 @@ async function runBeforeRun(jobId, worker, workOrder, projectRoot) {
     effort:meta?.supportsEffort ? (normalizeWorkerEffort(worker.type,worker.effort) || meta.defaultEffort || null) : null,
     variant:meta?.supportsVariant ? (worker.variant || '') : null,skills:(worker.skills || []).map(s=>s.id),
     placement:'before-run',execution_id:executionId,sequence:1,pass:1,status:'running',decision:null,
-    result:null,handoff:null,error:null,error_category:null,started_at:new Date().toISOString(),finished_at:null,usage:null,inputs:[]};
+    result:null,handoff:null,error:null,error_category:null,started_at:new Date().toISOString(),finished_at:null,inputs:[]};
   db.exec('BEGIN IMMEDIATE');
   try {
     db.prepare('INSERT INTO node_executions VALUES(?,?,?,?,?)').run(executionId,jobId,worker.id,1,JSON.stringify(run));
@@ -4057,7 +4033,6 @@ async function runBeforeRun(jobId, worker, workOrder, projectRoot) {
       onSession:({sessionId})=>{run.session_id=sessionId;persistExecution(jobId,run);},
       onSpawn:child=>trackChild(jobId,worker.id,child,executionId),
       onTranscript:event=>appendTranscriptEvent(jobId,worker.id,{...event,execution_id:executionId}),
-      onUsage:usage=>{const value=normalizeUsage(usage,{adapter:worker.type,model:worker.model});if(usage?.accounting_scope === 'session') run.session_usage=value;else run.usage=value || run.usage;persistExecution(jobId,run);},
       onActivity:signal=>{if(!active()) return;const described={...describeSignal(jobId,worker.id,signal),execution_id:executionId};updateJob(jobId,{activity:`${worker.name}: ${described.display}`.slice(0,300)});maybePersistActivity(jobId,worker.id,described);},
       onDiagnostic:signal=>{if(!active()) return;const described={...describeSignal(jobId,worker.id,signal),execution_id:executionId};if(described.kind) persistDiagnostic(jobId,worker.id,described);},
     });
@@ -4071,7 +4046,7 @@ async function runBeforeRun(jobId, worker, workOrder, projectRoot) {
     persistExecution(jobId,run);
     appendTranscriptEvent(jobId,worker.id,{kind:'result',role:'assistant',content:control.report,milestone:true,execution_id:executionId});
     appendJobEvent(jobId,'before_run.decided',{nodeId:worker.id,payload:{execution_id:executionId,decision:control.decision}});
-    appendJobEvent(jobId,'node.completed',{nodeId:worker.id,payload:{placement:'before-run',execution_id:executionId,duration_ms:run.duration_ms,usage:run.usage}});
+    appendJobEvent(jobId,'node.completed',{nodeId:worker.id,payload:{placement:'before-run',execution_id:executionId,duration_ms:run.duration_ms}});
     if(control.decision === 'stop') {
       appendJobEvent(jobId,'job.finished',{payload:{status:'stopped'}});
       updateJob(jobId,{status:'stopped',activity:'Stopped before workflow start',result_json:JSON.stringify(control.report),error:null},{immediate:true});
@@ -4135,7 +4110,6 @@ async function runJobOwned(jobId, claimedRoot) {
       duration_ms: null,
       exit: null,
       error_category: null,
-      usage: null,
     };
   });
 
@@ -4177,7 +4151,7 @@ async function runJobOwned(jobId, claimedRoot) {
     const resumeSessionId=inBody && pass > 1 ? prior?.session_id : null;
     const executionId=randomUUID();
     nodeRuns[i]={...nodeRuns[i],execution_id:executionId,node_id:worker.id,sequence:history.length+1,pass:inBody ? pass : 1,
-      status:'running',result:null,handoff:null,error:null,error_category:null,finished_at:null,duration_ms:null,usage:null,session_usage:null,
+      status:'running',result:null,handoff:null,error:null,error_category:null,finished_at:null,duration_ms:null,
       paths:null,inputs:[],input_refs:[],prompt_path:null,
       session_id:null,resumed_from_session_id:resumeSessionId,started_at:new Date().toISOString()};
     db.exec('BEGIN IMMEDIATE');
@@ -4267,7 +4241,6 @@ async function runJobOwned(jobId, claimedRoot) {
         onActivity,
         onDiagnostic,
         onTranscript: (event) => appendTranscriptEvent(jobId,worker.id,{...event,execution_id:executionId}),
-        onUsage: (usage) => { const value=normalizeUsage(usage,{adapter:worker.type,model:worker.model}); if(usage?.accounting_scope === 'session') nodeRuns[i].session_usage=value; else nodeRuns[i].usage=value || nodeRuns[i].usage; persistExecution(jobId,nodeRuns[i]); },
         onSpawn: (child) => trackChild(jobId,worker.id,child,executionId),
         env: workerEnv,
       });
@@ -4459,7 +4432,6 @@ async function runJobOwned(jobId, claimedRoot) {
       nodeId: worker.id,
       payload: {
         duration_ms: nodeRuns[i].duration_ms,
-        usage: nodeRuns[i].usage || null,
         handoff_present: Boolean(resolvedHandoff),
       },
     });
@@ -4606,7 +4578,6 @@ async function runJobOwned(jobId, claimedRoot) {
         timeoutLabel: printTimeout,
         onActivity,
         onDiagnostic,
-        onUsage: (usage) => { mutableAfterRuns[a].usage = normalizeUsage(usage, { adapter: worker.type, model: worker.model }) || mutableAfterRuns[a].usage; },
         onSpawn: (child) => trackChild(jobId, worker.id, child),
         env: workerEnv,
       });
@@ -4688,7 +4659,7 @@ async function runJobOwned(jobId, claimedRoot) {
     mutableAfterRuns[a].duration_ms = mutableAfterRuns[a].started_at ? Math.max(0, Date.parse(mutableAfterRuns[a].finished_at) - Date.parse(mutableAfterRuns[a].started_at)) : null;
     appendJobEvent(jobId, 'node.completed', {
       nodeId: worker.id,
-      payload: { after_run: true, interval: Number(worker.interval), duration_ms: mutableAfterRuns[a].duration_ms, usage: mutableAfterRuns[a].usage || null, handoff_present: false },
+      payload: { after_run: true, interval: Number(worker.interval), duration_ms: mutableAfterRuns[a].duration_ms, handoff_present: false },
     });
     try {
       db.prepare('UPDATE after_run_state SET last_success_count = ?, last_status = ?, last_job_id = ?, updated_at = ? WHERE workflow_id = ? AND project_root = ? AND worker_id = ?')
@@ -5538,7 +5509,6 @@ async function apiOwned(req, res) {
         duration_ms: null,
         exit: null,
         error_category: null,
-        usage: null,
       };
     });
     const acceptanceStatus = acceptanceChecks.checks && acceptanceChecks.checks.length > 0 ? 'pending' : 'not_configured';

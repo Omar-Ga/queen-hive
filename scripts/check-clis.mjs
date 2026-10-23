@@ -7,7 +7,7 @@
 //
 // For each installed CLI it starts a throwaway service and checks that:
 //   1. a one-worker job on the cheapest model creates a file, reports through
-//      queenctl and succeeds, with transcript tool + message entries and usage;
+//      queenctl and succeeds, with transcript tool + message entries;
 //   2. an unknown model fails with the CLI's own message, not a bare exit code.
 // It also warns when a CLI version differs from the one last verified.
 //
@@ -25,7 +25,7 @@ import { getAdapterCommand } from '../src/adapters/registry.js';
 import { execCli, findExecutable } from '../src/platform.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VERIFIED = { agy: '1.4.0', codex: '0.159.2', opencode: '2.0.19', claude: '2.1.301' };
+const VERIFIED = { agy: '1.4.6', codex: '0.159.2', opencode: '2.0.19', claude: '2.1.301' };
 const PLAN = {
   agy: { model: process.env.CHECK_AGY_MODEL || 'gemini-3.8-flash-low' },
   codex: { model: process.env.CHECK_CODEX_MODEL || 'gpt-6-luna', effort: process.env.CHECK_CODEX_EFFORT || 'low' },
@@ -98,8 +98,6 @@ async function checkAdapter(type) {
     const transcript = await service.api(`/v1/jobs/${job.job_id}/nodes/checker/transcript?limit=500`);
     const kinds = new Set((transcript.events || []).map((event) => event.kind));
     for (const kind of ['tool', 'message']) if (!kinds.has(kind)) result.problems.push(`run: transcript has no ${kind} entries (saw ${[...kinds].join(', ') || 'none'})`);
-    if (!job.usage || !Number.isFinite(job.usage.input_tokens)) result.problems.push('run: no token usage recorded');
-    else result.notes.push(`usage ${job.usage.input_tokens} in / ${job.usage.output_tokens} out (${job.usage.source || 'unknown source'})`);
 
     const bad = await runJob(service.api, root, type, { ...PLAN[type], model: type === 'opencode' ? 'opencode/queen-check-no-such-model' : 'queen-check-no-such-model' }, 'bad-model');
     if (bad.status !== 'failed') result.problems.push(`unknown model: job ${bad.status}, expected failed`);

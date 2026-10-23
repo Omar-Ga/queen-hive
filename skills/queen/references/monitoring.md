@@ -7,7 +7,7 @@ queenctl status <job-id>                         # full state now, without waiti
 queenctl summary <job-id>
 queenctl acceptance <job-id>                     # machine check results
 queenctl executions <job-id>                     # every pass of every worker
-queenctl execution <job-id> <execution-id>       # one pass: prompt, result, usage, paths
+queenctl execution <job-id> <execution-id>       # one pass: prompt, result, paths
 queenctl events <job-id> [--after <seq>]         # timeline
 queenctl cancel <job-id> --reason <text>
 ```

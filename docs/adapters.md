@@ -13,7 +13,7 @@ Export an object with:
 - `getCommand()` — CLI binary path (read `QUEEN_<NAME>_PATH` or `PATH` fallback).
 - `listModels({ command, timeoutMs, maxBuffer, cwd, env })` — run the CLI's model-listing command and parse it. Throw an adapter-local error on failure; the service isolates it per adapter and keeps manual model entry working.
 - `validate({ model, effort, variant }, workerName)` — return an error string or `null`. Reject unsupported options with actionable text (naming the worker, the option, and the correct adapter). Do not silently drop.
-- `run({ command, cwd, model, effort, variant, prompt, schemaPath, getRecordedResult, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onSession, resumeSessionId, onSpawn, env })` — spawn with `detached: true`, stream kind-only activity/diagnostics, report usage when reliable, and resolve the normalized worker result `{ status: 'completed'|'blocked', result: non-empty, handoff }`. Keep CLI flags, output parsing, and runtime-specific error text here.
+- `run({ command, cwd, model, effort, variant, prompt, schemaPath, getRecordedResult, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onSession, resumeSessionId, onSpawn, env })` — spawn with `detached: true`, stream kind-only activity/diagnostics, and resolve the normalized worker result `{ status: 'completed'|'blocked', result: non-empty, handoff }`. Keep CLI flags, output parsing, and runtime-specific error text here.
 
 See `src/adapters/agy.js`, `codex.js`, `opencode.js`, and `claude.js` for the four reference implementations. AGY normalizes its `SUCCESS`/`structured_output`/`denied_actions` envelope inside its adapter; Codex resolves `model_reasoning_effort`; OpenCode parses `provider/model` IDs and `--variant`; Claude Code reads its `result` event and passes the schema text (not a path) to `--json-schema`.
 
@@ -25,7 +25,7 @@ Add the adapter to `src/adapters/registry.js` (`ADAPTERS` map). No dynamic plugi
 
 ## Core stays in the service
 
-Scheduling, cancellation, process-tree cleanup, snapshots (`jobs/<id>/snapshot/`), handoffs (predecessor-only), auth, persisted run events, `normalizeUsage` (unknown stays `null`), and `classifyError` categories remain in `src/service.js`. A new runtime must work through `runAdapterWorker` without another adapter-name branch.
+Scheduling, cancellation, process-tree cleanup, snapshots (`jobs/<id>/snapshot/`), handoffs (predecessor-only), auth, persisted run events, and `classifyError` categories remain in `src/service.js`. A new runtime must work through `runAdapterWorker` without another adapter-name branch.
 
 ## UI
 
@@ -42,11 +42,11 @@ Stored `type` values, worker manifests (`workers/<id>/manifest.json`), snapshots
 3. A mixed chain containing the new runtime runs in order with predecessor-only handoffs.
 4. `npm test` and `npm run build` pass.
 
-## Native continuation and accounting
+## Native continuation
 
 All four adapters advertise `supportsResume`. The runner supplies only the same
 worker's native session ID from this job as `resumeSessionId`. `onSession({
-sessionId })` reports native transport identity independently of usage. Every
+sessionId })` reports native transport identity. Every
 observed ID must agree, including on resumed calls; changed IDs throw
 `session_mismatch`, and resumed calls that never confirm identity throw
 `session_unavailable`. Fresh ID-less calls remain compatible; the loop runner
@@ -54,20 +54,13 @@ requires an identity before repeating a worker. No adapter selects the most
 recent session, forks a repair session, or retries a failed resume as fresh work.
 
 Codex uses `exec --sandbox danger-full-access resume ... <id> -`; AGY passes
-`--conversation <id>` on resume; OpenCode adds `--session <id>` to
-`run --standalone`; Claude Code adds `--resume <id>` to `-p`. AGY selects its thinking level through the model ID; Queen never passes
+`--conversation <id>` on resume, `--mode accept-edits`,
+`--dangerously-skip-permissions`, `--disable-slash-commands`, and
+`--add-dir <QUEEN_JOB_DIR>` when `QUEEN_JOB_DIR` is set in its environment;
+`agyWorkerEnv` strips host Antigravity IDE/session environment variables
+(`ANTIGRAVITY_*`, `AGY_BROWSER_*`, `CHROME_DEVTOOLS_MCP_JS`, and `/antigravity/`
+paths from `LD_LIBRARY_PATH` / `GSETTINGS_SCHEMA_DIR`). OpenCode adds
+`--session <id>` to `run --standalone`; Claude Code adds `--resume <id>` to
+`-p`. AGY selects its thinking level through the model ID; Queen never passes
 a separate AGY effort override. Legacy AGY effort fields are ignored on load
 and execution. Other adapter flags remain adapter-local.
-
-Usage carries `accounting_scope: execution|session|unknown` independently of
-`scope: per-request|cumulative|unknown` (which describes sample aggregation).
-Only execution-qualified usage may contribute to execution billing. Codex
-`turn.completed` usage, AGY verified current-step totals and the Claude Code
-`result` usage (each this invocation only, also when resumed) are execution
-usage. OpenCode exports the
-exact resumed session before execution and excludes those assistant message
-IDs from its post-run export. Missing baseline, message IDs, or a verified
-export version leaves accounting unknown. Missing token categories remain
-absent; no session-total snapshots are summed across executions. The runner
-retains prior execution usage and persists late cancellation usage without
-changing terminal job status.

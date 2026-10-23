@@ -1,6 +1,5 @@
 import { resolveWorkerCompletion } from './completion.js';
 import { describeStop, killProcessTree, superviseWorker } from '../proc.js';
-import { aggregateUsageSamples } from '../usage.js';
 import { trackSession } from './session.js';
 import { execCli, spawnCli } from '../platform.js';
 // Codex wraps provider errors as JSON text inside the event message; keep the
@@ -134,7 +133,7 @@ function codexToolDetails(item) {
 
 const CODEX_TOOL_ITEMS = new Set(['command_execution', 'file_change', 'mcp_tool_call', 'web_search']);
 
-export function runCodex({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath }) {
+export function runCodex({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath }) {
   return new Promise((resolve, reject) => {
     let child;
     const reasoningEffort = String(effort || CODEX_DEFAULT_EFFORT).trim().toLowerCase() || CODEX_DEFAULT_EFFORT;
@@ -155,7 +154,6 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
     let protocolError = null;
     let streamError = null;
     const session = trackSession({ resumeSessionId, onSession, stop: () => killProcessTree(child, 'SIGTERM') });
-    const usageSamples = [];
     const MAX_CODEX_EVENT_LINE = 1_000_000;
     let stderrBytes = 0;
     let timedOut = false;
@@ -168,9 +166,6 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
       catch { protocolError = 'Codex emitted malformed JSON event output.'; return; }
       if (event.type === 'thread.started') {
         session.observe(event.thread_id);
-      } else if (event.type === 'turn.completed') {
-        // Usage of this turn only, also on a resumed thread.
-        if (event.usage && typeof event.usage === 'object') usageSamples.push({ value: event.usage, scope: 'per-request', source: 'codex-turn-usage', sampleId: `turn-${usageSamples.length}` });
       } else if (event.type === 'turn.failed' || event.type === 'error') {
         streamError = event.error?.message || event.message || 'Native turn failed.';
       } else if (event.type === 'item.completed' && event.item) {
@@ -190,11 +185,6 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
           onTranscript?.({ kind: 'error', role: 'status', content: item.message });
         }
       }
-    };
-    const flushUsage = () => {
-      const usage = aggregateUsageSamples(usageSamples, { adapter: 'codex', model, provider: 'openai', sessionId: session.id, accounting_scope: 'execution', source: 'codex-turn-usage' });
-      if (usage) onUsage?.(session.error?.code === 'session_mismatch'
-        ? { ...usage, accounting_scope: 'unknown', identity_consistent: false, trusted: false, complete: false } : usage);
     };
     child.stdout.setEncoding('utf8').on('data', (chunk) => {
       lineBuffer += chunk;
@@ -219,7 +209,7 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
     child.on('error', (error) => { timeout.clear(); reject(new Error(`Could not start Codex (${command}): ${error.message}`)); });
     child.on('close', (code, signal) => {
       timeout.clear();
-      const fail = (error) => { flushUsage(); reject(error); };
+      const fail = (error) => { reject(error); };
       const withExit = (message, exit) => {
         const error = new Error(message);
         error.exit = exit;
@@ -233,7 +223,6 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
       if (code !== 0) return fail(withExit(streamError ? `Codex reported an error: ${readableError(streamError)}` : `Codex exited with code ${code ?? signal ?? 'unknown'}`, { code, signal: signal || null, timedOut: false, stderr_bytes: stderrBytes }));
       if (protocolError) return fail(new Error(protocolError));
       if (streamError) return fail(new Error(`Codex reported an error: ${readableError(streamError)}`));
-      flushUsage();
       // The last assistant message is the legacy structured result; with a
       // CLI report it may be ordinary prose.
       let candidate;

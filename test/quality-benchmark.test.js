@@ -153,8 +153,6 @@ test('interrupted invocation finalizes its partial artifact and never replays it
     const result = JSON.parse(await fs.readFile(path.join(privateRoot, 'result.json'), 'utf8'));
     assert.equal(result.status, 'interrupted');
     assert.equal(result.recovery_status, 'partial_interrupted_attempt');
-    assert.equal(result.usage.length, 1);
-    assert.equal(result.usage[0].scope, 'unknown');
     assert.match(await fs.readFile(path.join(privateRoot, 'frozen-artifact', 'inventory.js'), 'utf8'), /preserved partial participant edit/);
     assert.equal(await finalizeInterruptedAttempt(root, item), 'complete');
   } finally { await fs.rm(root, { recursive: true, force: true }); }
@@ -171,12 +169,11 @@ test('interrupted invocation without a surviving project is finalized as infrast
     const result = JSON.parse(await fs.readFile(path.join(privateRoot, 'result.json'), 'utf8'));
     assert.equal(result.status, 'infrastructure_failure');
     assert.equal(result.evaluation, null);
-    assert.equal(result.cost.status === 'complete', false);
     assert.equal(await fs.stat(path.join(root, 'blind', item.anonymous_id, 'artifact')).then(() => true).catch(() => false), false);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
-test('Queen recovery keeps invoked-stage usage and marks missing usage unknown without adding future stages', async () => {
+test('Queen recovery without pre-review snapshot records role violation', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'quality-interrupted-queen-test-'));
   try {
     const item = { anonymous_id: 'R-00000003', taskId: 'csv', rep: 1, arm: 'queen', order: 'solo-queen' };
@@ -185,17 +182,12 @@ test('Queen recovery keeps invoked-stage usage and marks missing usage unknown w
     await prepareFixture(item.taskId, project, { kind: 'starter' });
     await fs.writeFile(path.join(privateRoot, 'invocation.json'), JSON.stringify({ state: 'started', invocation_started_at: '2026-10-08T00:00:00.000Z' }));
     await fs.writeFile(path.join(privateRoot, 'queen-job.json'), JSON.stringify({ job: { node_runs: [
-      { id: 'planner', status: 'succeeded', adapter: 'codex', model: 'gpt-6.1-sol', usage: { input_tokens: 150, output_tokens: 20, scope: 'cumulative', source: 'test-observed' } },
+      { id: 'planner', status: 'succeeded', adapter: 'codex', model: 'gpt-6.1-sol' },
       { id: 'coder', status: 'interrupted', adapter: 'agy', model: 'gemini-3.8-flash-high' },
       { id: 'reviewer', status: 'pending', adapter: 'opencode', model: 'opencode/muse-spark-1.3-contributor-free' },
     ] } }));
     assert.equal(await finalizeInterruptedAttempt(root, item), 'interrupted');
     const result = JSON.parse(await fs.readFile(path.join(privateRoot, 'result.json'), 'utf8'));
-    assert.equal(result.usage.length, 2);
-    assert.equal(result.usage[0].role, 'planner');
-    assert.equal(result.usage[1].role, 'coder');
-    assert.equal(result.usage[1].scope, 'unknown');
-    assert.equal(result.usage.some((entry) => entry.role === 'reviewer'), false);
     assert.equal(result.role_violation, true);
     assert.match(result.artifact_provenance, /uncertain/);
   } finally { await fs.rm(root, { recursive: true, force: true }); }

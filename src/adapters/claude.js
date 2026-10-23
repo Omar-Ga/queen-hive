@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolveWorkerCompletion } from './completion.js';
 import { describeStop, killProcessTree, superviseWorker } from '../proc.js';
-import { aggregateUsageSamples } from '../usage.js';
 import { trackSession } from './session.js';
 import { execCli, spawnCli } from '../platform.js';
 
@@ -97,30 +96,6 @@ export function claudeWorkerEnv(env) {
   return clean;
 }
 
-// The result event's usage covers this invocation only, resumed or not.
-// Anthropic reports input without cache reads and cache writes, and output
-// with thinking included.
-export function normalizeClaudeUsage(usage, costUsd) {
-  if (!usage || typeof usage !== 'object') return null;
-  const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : undefined);
-  const input = count(usage.input_tokens);
-  const cacheRead = count(usage.cache_read_input_tokens);
-  const cacheWrite = count(usage.cache_creation_input_tokens);
-  const output = count(usage.output_tokens);
-  const thinking = count(usage.output_tokens_details?.thinking_tokens);
-  const billedInput = input !== undefined && cacheRead !== undefined && cacheWrite !== undefined
-    ? input + cacheRead + cacheWrite : undefined;
-  return {
-    ...(billedInput !== undefined ? { input_tokens: billedInput } : {}),
-    ...(output !== undefined ? { output_tokens: output } : {}),
-    ...(cacheRead !== undefined ? { cache_read_tokens: cacheRead, cached_input_tokens: cacheRead } : {}),
-    ...(cacheWrite !== undefined ? { cache_write_tokens: cacheWrite } : {}),
-    ...(thinking !== undefined ? { reasoning_tokens: thinking } : {}),
-    ...(typeof costUsd === 'number' && Number.isFinite(costUsd) && costUsd >= 0 ? { provider_cost_usd: costUsd } : {}),
-    complete: billedInput !== undefined && output !== undefined,
-  };
-}
-
 // Claude Code's own error text (an unknown model, a rejected request), first
 // line only, capped.
 function claudeErrorText(text) {
@@ -133,7 +108,7 @@ function toolResultText(content) {
   return content.map((part) => (typeof part?.text === 'string' ? part.text : '')).filter(Boolean).join('\n');
 }
 
-export function runClaude({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath }) {
+export function runClaude({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath }) {
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -218,14 +193,6 @@ export function runClaude({ command, cwd, model, effort, prompt, schemaPath, tim
         return error;
       };
       if (buffer.trim()) consumeLine(buffer);
-      const usageValue = normalizeClaudeUsage(finalResult?.usage, finalResult?.total_cost_usd);
-      if (usageValue) {
-        const usage = aggregateUsageSamples([{ value: usageValue, scope: 'cumulative', source: 'claude-result-usage', sampleId: finalResult.uuid }], {
-          adapter: 'claude', model, provider: 'anthropic', sessionId: session.id, accounting_scope: 'execution', source: 'claude-result-usage',
-        });
-        if (usage) onUsage?.(session.error?.code === 'session_mismatch'
-          ? { ...usage, accounting_scope: 'unknown', identity_consistent: false, trusted: false, complete: false } : usage);
-      }
       if (timedOut) return reject(withExit(describeStop('Claude Code', timedOut, timeoutLabel), { code: null, signal: null, timedOut: true, stderr_bytes: stderrBytes }));
       if (session.finish()) return reject(session.error);
       if (protocolError) return reject(new Error(protocolError));

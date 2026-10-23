@@ -5,8 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { decodeCapturedPrompt, normalizeSoloCodexUsage } from '../benchmarks/quality/runner.mjs';
-import { priceUsage } from '../benchmarks/quality/accounting.js';
+import { decodeCapturedPrompt } from '../benchmarks/quality/runner.mjs';
 
 const capture = fileURLToPath(new URL('../benchmarks/quality/capture.mjs', import.meta.url));
 
@@ -51,31 +50,4 @@ test('nonmeasured OpenCode export wrapper does not wait for stdin EOF', async ()
   }
 });
 
-test('solo Codex usage aliases preserve exact cache-write cost and reasoning audit', () => {
-  const summary = {
-    type: 'turn.completed', turn_id: 'turn-final',
-    usage: {
-      input_tokens: 100,
-      cache_read_tokens: 10,
-      cache_write_input_tokens: 20,
-      output_tokens: 40,
-      reasoning_output_tokens: 8,
-    },
-  };
-  const usage = normalizeSoloCodexUsage([
-    { type: 'thread.started', thread_id: 'codex-session-1' },
-    summary,
-    summary,
-  ]);
-  assert.equal(usage.length, 1);
-  assert.equal(usage[0].session_id, 'codex-session-1');
-  assert.equal(usage[0].scope, 'cumulative');
-  assert.equal(usage[0].cache_write_tokens, 20);
-  assert.equal(usage[0].reasoning_tokens, 8);
-  const cost = priceUsage(usage);
-  assert.equal(cost.status, 'complete');
-  assert.equal(cost.models[0].cacheWriteTokens, 20);
-  assert.equal(cost.models[0].reasoningTokens, 8);
-  assert.ok(Math.abs(cost.standard_api_equivalent_usd.min - 0.000591) < 1e-15);
-  assert.ok(Math.abs(cost.standard_api_equivalent_usd.max - 0.000591) < 1e-15);
-});
+

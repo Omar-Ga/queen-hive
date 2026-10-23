@@ -383,7 +383,6 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
                 <h4>Execution {selectedExecutionId}</h4>
                 {(executionDetail.session_id || executionDetail.execution?.session_id) && <div className="meta-row"><span className="muted text-xs">Native session</span><code className="text-xs">{executionDetail.session_id || executionDetail.execution.session_id}</code></div>}
                 {(executionDetail.resumed_from_session_id || executionDetail.execution?.resumed_from_session_id) && <p className="text-xs muted">Continued the worker's existing session for this job.</p>}
-                {(executionDetail.usage || executionDetail.session_usage) && <details><summary>Recorded usage</summary><pre className="output-box">{JSON.stringify({ execution: executionDetail.usage || null, session: executionDetail.session_usage || null }, null, 2)}</pre></details>}
                 {(executionDetail.paths || executionDetail.execution?.paths) && <pre className="output-box">{JSON.stringify(executionDetail.paths || executionDetail.execution.paths, null, 2)}</pre>}
                 {(executionDetail.inputs || executionDetail.execution?.inputs)?.length > 0 && <details open><summary>Resolved input files</summary><pre className="output-box">{JSON.stringify(executionDetail.inputs || executionDetail.execution.inputs, null, 2)}</pre></details>}
                 {(executionDetail.prompt || executionDetail.execution?.prompt) && <details><summary>Actual execution prompt</summary><pre className="prompt-preview-block">{executionDetail.prompt || executionDetail.execution.prompt}</pre></details>}
@@ -469,16 +468,14 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
                       <span className="muted text-xs">Duration</span>
                       <code className="text-xs">{nr.status === 'running' ? 'running' : formatDuration(nr.duration_ms)}</code>
                     </div>
-                    <div className="meta-row">
-                      <span className="muted text-xs">Usage</span>
-                      <code className="text-xs">
-                        {nr.usage ? `${nr.usage.input_tokens ?? '?'} in · ${nr.usage.output_tokens ?? '?'} out${nr.usage.complete === false ? ' · partial' : ''}${nr.usage.scope === 'cumulative' ? ' · cumulative' : ''}` : 'usage unavailable'}
-                      </code>
-                      {nr.exit?.timeout && <span className="node-status-tag">timed out</span>}
-                      {Number.isInteger(nr.exit?.code) && (
-                        <span className="muted text-xs">exit {nr.exit?.code}</span>
-                      )}
-                    </div>
+                    {(nr.exit?.timeout || Number.isInteger(nr.exit?.code)) && (
+                      <div className="meta-row">
+                        {nr.exit?.timeout && <span className="node-status-tag">timed out</span>}
+                        {Number.isInteger(nr.exit?.code) && (
+                          <span className="muted text-xs">exit {nr.exit?.code}</span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}

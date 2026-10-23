@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { listAdapterModels, runAdapterWorker } from '../src/adapters/registry.js';
+import { agyWorkerEnv } from '../src/adapters/agy.js';
 
 const result = { status: 'completed', result: 'Verified.', handoff: 'Ready.' };
 const ids = {
@@ -29,20 +30,19 @@ import { readFileSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('opencode v2.0.19'); process.exit(0); }
 ${extra}
-if (args[0] === 'session' && args[1] === 'export') process.exit(1);
 writeFileSync(${JSON.stringify(path.join(root, 'args.json'))}, JSON.stringify(args));
 for await (const chunk of process.stdin) {}
 for (const event of ${JSON.stringify(events)}) console.log(JSON.stringify(event));
 ${tail}
 `, { mode: 0o755 });
-  const sessions = [], usage = [];
+  const sessions = [];
   return {
-    sessions, usage,
+    sessions,
     args: async () => JSON.parse(await readFile(path.join(root, 'args.json'), 'utf8')),
     run: (options = {}) => runAdapterWorker(type, {
       command, cwd: root, model: type === 'opencode' ? 'test/model' : 'model',
       prompt: 'Do the work.', schemaPath: '/dev/null', timeoutMs: 2000, timeoutLabel: '2s',
-      onSession: (value) => sessions.push(value), onUsage: (value) => usage.push(value),
+      onSession: (value) => sessions.push(value),
       ...options,
     }),
   };
@@ -96,11 +96,10 @@ for (const type of Object.keys(ids)) {
     assert.deepEqual(await duplicate.run({ getRecordedResult: () => report }), report);
   });
 
-  test(`${type} reports native identity without usage and resumes the exact session`, async (t) => {
+  test(`${type} reports native identity and resumes the exact session`, async (t) => {
     const fx = await fixture(t, type, [ids[type]('session-one'), finals[type]]);
     await fx.run({ resumeSessionId: 'session-one', ...(type === 'agy' ? { effort: 'high' } : {}) });
     assert.deepEqual(fx.sessions, [{ sessionId: 'session-one' }]);
-    assert.equal(fx.usage.length, 0);
     const args = await fx.args();
     if (type === 'codex') {
       assert.ok(args.includes('resume'));
@@ -127,126 +126,96 @@ for (const type of Object.keys(ids)) {
   });
 }
 
-test('AGY fresh calls ignore legacy effort, preserve the selected model, and report invocation usage', async (t) => {
-  const counters = { input_tokens: 10, output_tokens: 3, thinking_tokens: 2, cache_read_tokens: 4, cache_write_tokens: 1 };
-  const fx = await fixture(t, 'agy', [ids.agy('agy-one'), { event: 'step_update', step_update: { id: 'step-one', usage: counters } }, { ...finals.agy, usage: counters }]);
+test('AGY adapter captures session id, streams transcript, and resumes with --conversation', async (t) => {
+  const events = [
+    ids.agy('conv-123'),
+    {
+      event: 'step_update',
+      step_update: {
+        step_index: 0,
+        step_type: 'tool',
+        state: 'DONE',
+        tool_name: 'read_file',
+        tool_info: { name: 'read_file', parameters: { path: 'test.txt' }, output: 'data' },
+      },
+    },
+    finals.agy,
+  ];
+  const fx = await fixture(t, 'agy', events);
+  const activities = [];
+  await fx.run({
+    resumeSessionId: 'conv-123',
+    env: { QUEEN_JOB_DIR: '/tmp/queen-job-test' },
+    onActivity: (act) => activities.push(act),
+  });
+  assert.deepEqual(fx.sessions, [{ sessionId: 'conv-123' }]);
+  const args = await fx.args();
+  assert.ok(args.includes('--dangerously-skip-permissions'));
+  assert.ok(args.includes('--disable-slash-commands'));
+  assert.ok(args.includes('--add-dir'));
+  assert.equal(args[args.indexOf('--add-dir') + 1], '/tmp/queen-job-test');
+  assert.ok(args.includes('--conversation'));
+  assert.equal(args[args.indexOf('--conversation') + 1], 'conv-123');
+  assert.ok(activities.some((act) => act.kind === 'tool' && act.tool === 'read_file'));
+});
+
+test('agyWorkerEnv strips host Antigravity env vars and paths', () => {
+  const dirty = {
+    ANTIGRAVITY_CONVERSATION_ID: 'c1',
+    ANTIGRAVITY_CSRF_TOKEN: 'csrf1',
+    ANTIGRAVITY_PROJECT_ID: 'p1',
+    AGY_BROWSER_WS_URL: 'ws://localhost',
+    CHROME_DEVTOOLS_MCP_JS: '/path/to/mcp.js',
+    LD_LIBRARY_PATH: '/usr/lib:/home/omar/.gemini/antigravity/lib:/usr/local/lib',
+    GSETTINGS_SCHEMA_DIR: '/home/omar/.gemini/antigravity/schemas:/usr/share/glib-2.0/schemas',
+    OTHER_VAR: 'keep_me',
+  };
+  const clean = agyWorkerEnv(dirty);
+  assert.equal(clean.ANTIGRAVITY_CONVERSATION_ID, undefined);
+  assert.equal(clean.ANTIGRAVITY_CSRF_TOKEN, undefined);
+  assert.equal(clean.ANTIGRAVITY_PROJECT_ID, undefined);
+  assert.equal(clean.AGY_BROWSER_WS_URL, undefined);
+  assert.equal(clean.CHROME_DEVTOOLS_MCP_JS, undefined);
+  assert.equal(clean.LD_LIBRARY_PATH, '/usr/lib:/usr/local/lib');
+  assert.equal(clean.GSETTINGS_SCHEMA_DIR, '/usr/share/glib-2.0/schemas');
+  assert.equal(clean.OTHER_VAR, 'keep_me');
+});
+
+test('AGY flushes streaming assistant message immediately on DONE without text_delta', async (t) => {
+  const transcripts = [];
+  const events = [
+    ids.agy('agy-stream'),
+    { event: 'step_update', step_update: { step_index: 1, state: 'GENERATING', text_delta: 'Hello ' } },
+    { event: 'step_update', step_update: { step_index: 1, state: 'GENERATING', text_delta: 'world!' } },
+    { event: 'step_update', step_update: { step_index: 1, state: 'DONE' } },
+    finals.agy,
+  ];
+  const fx = await fixture(t, 'agy', events);
+  await fx.run({ onTranscript: (tr) => transcripts.push(tr) });
+  assert.ok(transcripts.some((tr) => tr.kind === 'message' && tr.role === 'assistant' && tr.content === 'Hello world!'));
+});
+
+test('AGY fresh calls ignore legacy effort and preserve the selected model', async (t) => {
+  const fx = await fixture(t, 'agy', [ids.agy('agy-one'), finals.agy]);
   await fx.run({ model: 'gemini-3.8-flash-high', effort: 'low' });
   const args = await fx.args();
   assert.ok(!args.includes('--new-project'));
   assert.ok(!args.includes('--effort'));
   assert.equal(args[args.indexOf('--model') + 1], 'gemini-3.8-flash-high');
-  assert.equal(fx.usage[0].accounting_scope, 'execution');
-  assert.equal(fx.usage[0].input_tokens, 14);
-  assert.equal(fx.usage[0].output_tokens, 3);
-  assert.equal(fx.usage[0].cache_write_tokens, 1);
-});
-
-test('Codex bills the turn.completed usage of this invocation, also when resumed', async (t) => {
-  // Captured from codex-cli 0.159.2: a resumed turn reports only its own requests.
-  const usage = { input_tokens: 65987, cached_input_tokens: 48896, cache_write_input_tokens: 0, output_tokens: 69, reasoning_output_tokens: 4 };
-  const fx = await fixture(t, 'codex', [ids.codex('codex-one'), { type: 'turn.started' },
-    { type: 'item.completed', item: { id: 'item_0', type: 'command_execution', command: "/usr/bin/bash -lc 'pwd'", aggregated_output: '/project', exit_code: 0, status: 'completed' } },
-    finals.codex, { type: 'turn.completed', usage },
-  ]);
-  await fx.run({ resumeSessionId: 'codex-one' });
-  assert.equal(fx.usage.length, 1);
-  assert.equal(fx.usage[0].accounting_scope, 'execution');
-  assert.equal(fx.usage[0].input_tokens, 65987);
-  assert.equal(fx.usage[0].cache_read_tokens, 48896);
-  assert.equal(fx.usage[0].reasoning_tokens, 4);
-  assert.equal(fx.usage[0].complete, true);
-});
-
-test('OpenCode resumed exports bill only new assistant messages', async (t) => {
-  const extra = `if (args[0] === 'session' && args[1] === 'export') {
-    const counter = new URL('./export-count', import.meta.url);
-    let count = 0; try { count = Number(readFileSync(counter, 'utf8')); } catch {}
-    writeFileSync(counter, String(count + 1));
-    const message = (id, input) => ({ id, type: 'assistant', model: { id: 'model', providerID: 'test' }, tokens: { input, output: 2, reasoning: 1, cache: { read: 0, write: 0 } } });
-    console.log(JSON.stringify({ info: { id: 'oc-one' }, messages: count === 0 ? [message('old', 100)] : [message('old', 100), message('new', 7)] }));
-    process.exit(0);
-  }`;
-  const fx = await fixture(t, 'opencode', [ids.opencode('oc-one'), finals.opencode], extra);
-  await fx.run({ resumeSessionId: 'oc-one' });
-  assert.equal(fx.usage[0].accounting_scope, 'execution');
-  assert.equal(fx.usage[0].input_tokens, 7);
-  assert.equal(fx.usage[0].output_tokens, 3);
-});
-
-test('OpenCode missing export baseline retains unknown usage', async (t) => {
-  const extra = `if (args[0] === 'session' && args[1] === 'export') {
-    const counter = new URL('./export-count', import.meta.url);
-    let count = 0; try { count = Number(readFileSync(counter, 'utf8')); } catch {}
-    writeFileSync(counter, String(count + 1));
-    if (!count) process.exit(1);
-    console.log(JSON.stringify({ info: { id: 'oc-one' }, messages: [] })); process.exit(0);
-  }`;
-  const fx = await fixture(t, 'opencode', [ids.opencode('oc-one'), finals.opencode], extra);
-  await fx.run({ resumeSessionId: 'oc-one' });
-  assert.equal(fx.usage[0].accounting_scope, 'unknown');
-  assert.equal(fx.usage[0].input_tokens, undefined);
-});
-
-test('OpenCode falls back to step_finish tokens when the session export is unavailable', async (t) => {
-  const step = (id, tokens) => ({ type: 'step_finish', sessionID: 'oc-one', part: { id, type: 'step-finish', reason: 'tool-calls', cost: 0, tokens } });
-  const fx = await fixture(t, 'opencode', [ids.opencode('oc-one'), step('prt_1', { input: 20, output: 3, reasoning: 2, cache: { read: 5, write: 0 } }), ids.opencode('oc-one'), finals.opencode]);
-  await fx.run();
-  const args = await fx.args();
-  assert.deepEqual(args.slice(0, 3), ['run', '--standalone', '--model']);
-  assert.equal(fx.usage.length, 1);
-  assert.equal(fx.usage[0].source, 'opencode-json-event');
-  assert.equal(fx.usage[0].accounting_scope, 'unknown');
-  assert.equal(fx.usage[0].input_tokens, 25);
-  assert.equal(fx.usage[0].output_tokens, 5);
-  assert.equal(fx.usage[0].complete, false);
-});
-
-test('resumed Codex preserves current invocation usage when canceled', async (t) => {
-  const fx = await fixture(t, 'codex', [ids.codex('codex-one'),
-    { type: 'turn.completed', usage: { input_tokens: 9, output_tokens: 3 } },
-  ], '', 'await new Promise((resolve) => setTimeout(resolve, 60000));');
-  await assert.rejects(fx.run({ resumeSessionId: 'codex-one', timeoutMs: 100 }), /time limit/);
-  assert.deepEqual(fx.sessions, [{ sessionId: 'codex-one' }]);
-  assert.equal(fx.usage[0].accounting_scope, 'execution');
-  assert.equal(fx.usage[0].input_tokens, 9);
 });
 
 test('worker-authored session fields do not establish native identity', async (t) => {
   const authored = { type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text: JSON.stringify({ ...result, thread_id: 'invented' }), thread_id: 'invented' } };
-  const fx = await fixture(t, 'codex', [authored, { type: 'turn.completed', usage: { input_tokens: 8, output_tokens: 2 }, thread_id: 'invented' }]);
+  const fx = await fixture(t, 'codex', [authored, { type: 'turn.completed', thread_id: 'invented' }]);
   await assert.rejects(fx.run({ resumeSessionId: 'invented' }), (error) => error.code === 'session_unavailable');
   assert.deepEqual(fx.sessions, []);
 });
 
-test('replaced session identity makes all invocation counters untrusted diagnostics', async (t) => {
-  for (const type of Object.keys(ids)) {
-    const counters = { input_tokens: 10, output_tokens: 3, thinking_tokens: 2, cache_read_tokens: 4, cache_write_tokens: 1 };
-    const events = [ids[type]('expected-session'), ids[type]('replacement-session')];
-    if (type === 'agy') events.push({ event: 'step_update', step_update: { id: 'one', usage: counters } }, { ...finals.agy, usage: counters });
-    else if (type === 'codex') events.push(finals.codex, { type: 'turn.completed', usage: counters });
-    else if (type === 'claude') events.push({ ...finals.claude, session_id: 'replacement-session', usage: { input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 4, cache_creation_input_tokens: 1 } });
-    else events.push({ type: 'step_finish', sessionID: 'replacement-session', part: { type: 'step-finish', tokens: { input: 6, output: 1, reasoning: 2, cache: { read: 4, write: 0 } } } }, finals.opencode);
-    const fx = await fixture(t, type, events);
-    await assert.rejects(fx.run({ resumeSessionId: 'expected-session' }), (error) => error.code === 'session_mismatch');
-    assert.ok(fx.usage.length, `expected retained ${type} usage diagnostics`);
-    assert.ok(fx.usage.every((value) => value.accounting_scope === 'unknown' && value.identity_consistent === false && value.trusted === false));
-    assert.deepEqual(fx.sessions, [{ sessionId: 'expected-session' }]);
-  }
-});
-
-test('Claude Code bills the result usage of this invocation and fails on denied actions', async (t) => {
-  const usage = { input_tokens: 2, cache_creation_input_tokens: 47, cache_read_input_tokens: 34773, output_tokens: 4, output_tokens_details: { thinking_tokens: 1 } };
-  const fx = await fixture(t, 'claude', [ids.claude('claude-one'), { ...finals.claude, session_id: 'claude-one', usage, total_cost_usd: 0.0037 }]);
+test('Claude Code respects effort flag and fails on denied actions', async (t) => {
+  const fx = await fixture(t, 'claude', [ids.claude('claude-one'), finals.claude]);
   await fx.run({ resumeSessionId: 'claude-one', effort: 'high' });
   const args = await fx.args();
   assert.equal(args[args.indexOf('--effort') + 1], 'high');
-  assert.equal(fx.usage.length, 1);
-  assert.equal(fx.usage[0].accounting_scope, 'execution');
-  assert.equal(fx.usage[0].input_tokens, 34822);
-  assert.equal(fx.usage[0].cache_write_tokens, 47);
-  assert.equal(fx.usage[0].reasoning_tokens, 1);
-  assert.equal(fx.usage[0].provider_cost_usd, 0.0037);
-  assert.equal(fx.usage[0].complete, true);
 
   const auto = await fixture(t, 'claude', [ids.claude('claude-two'), finals.claude]);
   await auto.run({ effort: '' });

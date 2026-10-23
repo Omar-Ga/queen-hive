@@ -1,59 +1,7 @@
 import { resolveWorkerCompletion } from './completion.js';
 import { describeStop, killProcessTree, superviseWorker } from '../proc.js';
-import { aggregateUsageSamples } from '../usage.js';
 import { trackSession } from './session.js';
 import { execCli, spawnCli } from '../platform.js';
-
-function captureOpenCodeCommand(command, args, { cwd, env, timeoutMs, maxBuffer }) {
-  return new Promise((resolve, reject) => {
-    let child;
-    try {
-      child = spawnCli(command, args, {
-        cwd,
-        env: { ...(env || process.env), PWD: cwd },
-        shell: false,
-        detached: true,
-        stdio: ['ignore', 'pipe', 'ignore'],
-        windowsHide: true,
-      });
-    } catch (error) {
-      reject(error);
-      return;
-    }
-    const chunks = [];
-    let size = 0;
-    let timedOut = false;
-    let tooLarge = false;
-    let timeout, killTimeout;
-    const stop = (error) => {
-      if (!tooLarge) tooLarge = Boolean(error);
-      killProcessTree(child, 'SIGTERM');
-      killTimeout ||= setTimeout(() => killProcessTree(child, 'SIGKILL'), 1000);
-    };
-    timeout = setTimeout(() => { timedOut = true; stop(new Error('OpenCode metadata command timed out.')); }, timeoutMs);
-    child.stdout.on('data', (chunk) => {
-      size += Buffer.byteLength(chunk);
-      if (size > maxBuffer) {
-        stop(new Error('OpenCode metadata command output exceeded its limit.'));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    child.on('error', (error) => {
-      clearTimeout(timeout);
-      clearTimeout(killTimeout);
-      reject(error);
-    });
-    child.on('close', (code, signal) => {
-      clearTimeout(timeout);
-      clearTimeout(killTimeout);
-      if (timedOut) return reject(new Error('OpenCode metadata command timed out.'));
-      if (tooLarge) return reject(new Error('OpenCode metadata command output exceeded its limit.'));
-      if (code !== 0) return reject(new Error(`OpenCode command exited with code ${code ?? signal ?? 'unknown'}`));
-      resolve(Buffer.concat(chunks).toString('utf8'));
-    });
-  });
-}
 
 export const OPENCODE_DEFAULT_MODEL = '';
 
@@ -146,77 +94,9 @@ export async function listOpenCodeModels({ command, cwd, env, timeoutMs, maxBuff
   }
 }
 
-// OpenCode 2.x token counts: `input` excludes cache reads/writes and `output`
-// excludes reasoning (2.0.19 prices `output + reasoning` at the output rate),
-// so billable totals are reconstructed here.
-function openCodeTokens(tokens) {
-  if (!tokens || typeof tokens !== 'object') return null;
-  const cacheRead = tokens.cache?.read;
-  const cacheWrite = tokens.cache?.write;
-  const reasoning = tokens.reasoning;
-  const inclusiveInput = Number.isSafeInteger(tokens.input) && Number.isSafeInteger(cacheRead) && Number.isSafeInteger(cacheWrite)
-    ? tokens.input + cacheRead + cacheWrite : undefined;
-  const inclusiveOutput = Number.isSafeInteger(tokens.output) && Number.isSafeInteger(reasoning)
-    ? tokens.output + reasoning : undefined;
-  return {
-    ...(Number.isSafeInteger(inclusiveInput) ? { input_tokens: inclusiveInput } : {}),
-    ...(Number.isSafeInteger(inclusiveOutput) ? { output_tokens: inclusiveOutput } : {}),
-    ...(Number.isSafeInteger(cacheRead) ? { cache_read_tokens: cacheRead, cached_input_tokens: cacheRead } : {}),
-    ...(Number.isSafeInteger(cacheWrite) ? { cache_write_tokens: cacheWrite } : {}),
-    ...(Number.isSafeInteger(reasoning) ? { reasoning_tokens: reasoning } : {}),
-    complete: Number.isSafeInteger(inclusiveInput) && Number.isSafeInteger(inclusiveOutput),
-  };
-}
 
-const VERIFIED_EXPORT_VERSION = /(?:^|\s)v?2\.0\.19(?:\+[^\s]+)?(?:$|\s)/;
 
-// Assistant messages of a 2.x `session export`: { info: { id, ... }, messages:
-// [{ id, type: 'user'|'assistant'|'idle'|..., tokens, cost, model: { id, providerID } }] }.
-function exportedAssistantMessages(value, sessionId) {
-  const messages = value?.messages;
-  if (!Array.isArray(messages)) return null;
-  if (sessionId && typeof value?.info?.id === 'string' && value.info.id !== sessionId) return null;
-  return messages.filter((message) => message?.type === 'assistant');
-}
-
-export function parseOpenCodeUsageExport(value, { model, sessionId, version, excludeMessageIds, accountingScope } = {}) {
-  // The export itself has no version field, so the caller passes the exact executable's --version.
-  const knownVersion = typeof version === 'string' && VERIFIED_EXPORT_VERSION.test(version.trim());
-  const provider = typeof model === 'string' && model.includes('/') ? model.slice(0, model.indexOf('/')) : undefined;
-  if (!knownVersion) {
-    return {
-      ...(provider ? { provider } : {}),
-      ...(typeof model === 'string' && model ? { model } : {}),
-      ...(typeof sessionId === 'string' && sessionId ? { session_id: sessionId } : {}),
-      accounting_scope: 'unknown', scope: 'unknown', source: 'opencode-session-export-unverified-version', trusted: false,
-      complete: false, identity_consistent: true,
-    };
-  }
-  if (accountingScope === 'execution' && excludeMessageIds === null) return { accounting_scope: 'unknown', scope: 'unknown', source: 'opencode-export-baseline-unavailable', trusted: false, complete: false };
-  const messages = exportedAssistantMessages(value, sessionId);
-  if (!messages) return null;
-  const samples = [];
-  for (const message of messages) {
-    const messageId = message.id;
-    if (excludeMessageIds && (typeof messageId !== 'string' || !messageId)) return { accounting_scope: 'unknown', scope: 'unknown', source: 'opencode-export-message-id-unavailable', trusted: false, complete: false };
-    if (excludeMessageIds?.has(messageId)) continue;
-    const counts = openCodeTokens(message.tokens);
-    if (!counts) continue;
-    const recordProvider = message.model?.providerID;
-    const recordModel = typeof message.model?.id === 'string' && typeof recordProvider === 'string'
-      ? `${recordProvider}/${message.model.id}` : model;
-    samples.push({
-      value: { ...counts, cost: message.cost, model: recordModel, provider: recordProvider, session_id: sessionId },
-      scope: 'per-request',
-      source: 'opencode-session-export',
-      sampleId: messageId,
-      metadata: { costCurrency: 'USD' },
-    });
-  }
-  return aggregateUsageSamples(samples, { adapter: 'opencode', model, provider, sessionId, ...(accountingScope ? { accounting_scope: accountingScope } : {}), source: 'opencode-session-export' });
-}
-
-export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath, excludeMessageIds = new Set() }) {
+export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath }) {
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -242,7 +122,6 @@ export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, t
     let protocolError = null;
     let timedOut = false;
     const session = trackSession({ resumeSessionId, onSession, stop: () => killProcessTree(child, 'SIGTERM') });
-    const eventUsage = [];
     const timeout = superviseWorker(child, { timeoutMs, onTimeout: (reason) => { timedOut = reason; }, stderrPath });
     child.stdout.setEncoding('utf8');
     // Stderr is untrusted: count bytes for metadata, never forward content.
@@ -276,13 +155,6 @@ export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, t
         onActivity?.({ kind: 'step' });
         return;
       }
-      // step_finish carries the step's tokens, but the last step of a run emits
-      // none, so these are only a fallback when the session export is unavailable.
-      if (event.type === 'step_finish') {
-        const counts = openCodeTokens(event.part?.tokens);
-        if (counts) eventUsage.push({ value: { ...counts, complete: false, cost: event.part.cost }, scope: 'per-request', source: 'opencode-json-event', sampleId: event.part?.id });
-        return;
-      }
       if (event.type === 'tool_use') {
         const tool = typeof event.part?.tool === 'string' ? event.part.tool : undefined;
         const state = event.part?.state || {};
@@ -305,7 +177,7 @@ export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, t
       lines.forEach(consumeLine);
     });
     child.on('error', (error) => { timeout.clear(); reject(new Error(`Could not start OpenCode (${command}): ${error.message}`)); });
-    child.on('close', async (code, signal) => {
+    child.on('close', (code, signal) => {
       timeout.clear();
       const withExit = (message, exit) => {
         const error = new Error(message);
@@ -313,28 +185,6 @@ export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, t
         return error;
       };
       if (buffer.trim()) consumeLine(buffer);
-      let exportedUsage = null;
-      if (session.id && !session.error) {
-        try {
-          const stdout = await captureOpenCodeCommand(command, ['session', 'export', '--standalone', session.id], {
-            cwd, env, timeoutMs: 15_000, maxBuffer: 20 * 1024 * 1024,
-          });
-          let version = '';
-          try {
-            version = (await captureOpenCodeCommand(command, ['--version'], {
-              cwd, env, timeoutMs: 5_000, maxBuffer: 1024 * 1024,
-            })).trim();
-          } catch { /* An unknown version leaves usage unverified. */ }
-          exportedUsage = parseOpenCodeUsageExport(JSON.parse(stdout), { model, sessionId: session.id, version, excludeMessageIds, accountingScope: 'execution' });
-        } catch { /* Export failure leaves usage unknown; never consult global statistics. */ }
-      }
-      if (exportedUsage) onUsage?.(exportedUsage);
-      else {
-        const provider = typeof model === 'string' && model.includes('/') ? model.slice(0, model.indexOf('/')) : undefined;
-        const fallback = aggregateUsageSamples(eventUsage, { adapter: 'opencode', model, provider, sessionId: session.id, accounting_scope: 'unknown', source: 'opencode-json-event' });
-        if (fallback) onUsage?.(session.error?.code === 'session_mismatch'
-          ? { ...fallback, accounting_scope: 'unknown', identity_consistent: false, trusted: false, complete: false } : fallback);
-      }
       if (timedOut) return reject(withExit(describeStop('OpenCode', timedOut, timeoutLabel), { code: null, signal: null, timedOut: true, stderr_bytes: stderrBytes }));
       if (session.finish()) return reject(session.error);
       if (protocolError) return reject(new Error(protocolError));
@@ -361,22 +211,7 @@ export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, t
 }
 
 export async function runOpenCodeWorker(ctx) {
-  let excludeMessageIds = new Set();
-  if (ctx.resumeSessionId) {
-    try {
-      const exported = JSON.parse(await captureOpenCodeCommand(ctx.command, ['session', 'export', '--standalone', ctx.resumeSessionId], {
-        cwd: ctx.cwd, env: ctx.env, timeoutMs: 15_000, maxBuffer: 20 * 1024 * 1024,
-      }));
-      const messages = exportedAssistantMessages(exported, ctx.resumeSessionId);
-      if (!messages) throw new Error('Missing session messages.');
-      for (const message of messages) {
-        const id = message.id;
-        if (typeof id !== 'string' || !id) throw new Error('Missing message identity.');
-        excludeMessageIds.add(id);
-      }
-    } catch { excludeMessageIds = null; }
-  }
-  return runOpenCode({ ...ctx, excludeMessageIds });
+  return runOpenCode(ctx);
 }
 
 export const opencodeAdapter = {

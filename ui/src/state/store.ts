@@ -70,7 +70,6 @@ export interface AfterRunRun {
   finished_at?: string | null;
   duration_ms?: number | null;
   exit?: NodeExit | null;
-  usage?: NodeUsage | null;
 }
 
 export interface WorkflowDef {
@@ -82,36 +81,6 @@ export interface WorkflowDef {
   edges: WorkflowEdge[];
   before_run?: WorkerNodeConfig | null;
   after_run?: AfterRunWorkerConfig[];
-}
-
-export interface NodeUsage {
-  input_tokens?: number;
-  output_tokens?: number;
-  cached_input_tokens?: number;
-  cache_read_tokens?: number;
-  cache_write_tokens?: number;
-  reasoning_tokens?: number;
-  provider?: string;
-  model?: string;
-  session_id?: string;
-  scope?: 'per-request' | 'cumulative' | 'unknown';
-  source?: string;
-  trusted?: boolean;
-  complete?: boolean;
-  identity_consistent?: boolean;
-  provider_cost_usd?: number;
-  request_usage?: Array<{
-    input_tokens?: number;
-    output_tokens?: number;
-    cached_input_tokens?: number;
-    cache_read_tokens?: number;
-    cache_write_tokens?: number;
-    reasoning_tokens?: number;
-    provider?: string;
-    model?: string;
-    provider_cost_usd?: number;
-    sample_id?: string;
-  }>;
 }
 
 export interface NodeExit {
@@ -139,7 +108,6 @@ export interface NodeRun {
   duration_ms?: number | null;
   exit?: NodeExit | null;
   error_category?: string | null;
-  usage?: NodeUsage | null;
 }
 
 export interface RunEvent {
@@ -178,7 +146,6 @@ export interface RunSummaryNode {
   finished_at: string | null;
   duration_ms: number | null;
   error_category: string | null;
-  usage: NodeUsage | null;
   exit?: NodeExit | null;
   handoff_present: boolean;
 }
@@ -261,7 +228,6 @@ export interface NodeExecution extends NodeRun {
   pass: number;
   session_id?: string | null;
   resumed_from_session_id?: string | null;
-  session_usage?: NodeUsage | null;
   paths?: Record<string, string>;
   inputs?: Array<{ execution_id: string; node_id: string; purpose?: string; path: string }>;
 }

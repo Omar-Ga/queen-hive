@@ -1,8 +1,48 @@
 import { resolveWorkerCompletion } from './completion.js';
 import { describeStop, killProcessTree, superviseWorker } from '../proc.js';
-import { aggregateUsageSamples } from '../usage.js';
 import { trackSession } from './session.js';
 import { execCli, spawnCli } from '../platform.js';
+
+const HOST_AGY_ENV_KEYS = [
+  'ANTIGRAVITY_AGENT',
+  'ANTIGRAVITY_AGENTAPI_EXE',
+  'ANTIGRAVITY_APP_DATA_DIR',
+  'ANTIGRAVITY_CONVERSATION_ID',
+  'ANTIGRAVITY_CSRF_TOKEN',
+  'ANTIGRAVITY_EXTRACTED_INSTALL',
+  'ANTIGRAVITY_LS_ADDRESS',
+  'ANTIGRAVITY_LS_VERSION',
+  'ANTIGRAVITY_PERM_GRANTS',
+  'ANTIGRAVITY_PROJECT_ID',
+  'ANTIGRAVITY_SIDECAR_UI_TOKEN',
+  'ANTIGRAVITY_SIDECAR_WEB_PORT',
+  'ANTIGRAVITY_SOURCE_METADATA',
+  'ANTIGRAVITY_TRAJECTORY_ID',
+  'AGY_BROWSER_ACTIVE_PORT_FILE',
+  'AGY_BROWSER_WS_URL',
+  'CHROME_DEVTOOLS_MCP_JS',
+];
+
+function stripAntigravityPathSegments(value) {
+  if (typeof value !== 'string' || !value) return '';
+  return value
+    .split(':')
+    .filter((segment) => segment && !segment.includes('/antigravity/'))
+    .join(':');
+}
+
+export function agyWorkerEnv(env = process.env) {
+  const clean = { ...env };
+  for (const key of HOST_AGY_ENV_KEYS) delete clean[key];
+  for (const pathKey of ['LD_LIBRARY_PATH', 'GSETTINGS_SCHEMA_DIR']) {
+    if (pathKey in clean) {
+      const filtered = stripAntigravityPathSegments(clean[pathKey]);
+      if (filtered) clean[pathKey] = filtered;
+      else delete clean[pathKey];
+    }
+  }
+  return clean;
+}
 
 export const AGY_DEFAULT_MODEL = 'gemini-3.8-flash-low';
 
@@ -95,38 +135,19 @@ function agyErrorText(error) {
   return String(error).split('\n')[0].slice(0, 500);
 }
 
-// AGY counts thinking inside output_tokens (total_tokens = input + output);
-// thinking_tokens is reported separately for information only.
-export function normalizeAgyUsage(value) {
-  if (!value || typeof value !== 'object') return null;
-  const input = Number.isSafeInteger(value.input_tokens) && value.input_tokens >= 0 ? value.input_tokens : undefined;
-  const cacheRead = Number.isSafeInteger(value.cache_read_tokens) && value.cache_read_tokens >= 0 ? value.cache_read_tokens : undefined;
-  const visibleOutput = Number.isSafeInteger(value.output_tokens) && value.output_tokens >= 0 ? value.output_tokens : undefined;
-  const reasoning = Number.isSafeInteger(value.thinking_tokens) && value.thinking_tokens >= 0 ? value.thinking_tokens : undefined;
-  const billedInput = input !== undefined && cacheRead !== undefined && Number.isSafeInteger(input + cacheRead)
-    ? input + cacheRead : undefined;
-  const billedOutput = visibleOutput;
-  return {
-    ...(billedInput !== undefined ? { input_tokens: billedInput } : {}),
-    ...(billedOutput !== undefined ? { output_tokens: billedOutput } : {}),
-    ...(cacheRead !== undefined ? { cache_read_tokens: cacheRead, cached_input_tokens: cacheRead } : {}),
-    ...(reasoning !== undefined ? { reasoning_tokens: reasoning } : {}),
-    ...(Number.isSafeInteger(value.cache_write_tokens) && value.cache_write_tokens >= 0 ? { cache_write_tokens: value.cache_write_tokens } : {}),
-    complete: billedInput !== undefined && billedOutput !== undefined && cacheRead !== undefined
-      && Number.isSafeInteger(value.cache_write_tokens),
-  };
-}
-
-export function runAgy({ command, cwd, model, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, stderrPath }) {
+export function runAgy({ command, cwd, model, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, stderrPath }) {
   return new Promise((resolve, reject) => {
     let child;
+    const workerEnv = agyWorkerEnv(env);
     try {
       child = spawnCli(command, [
         ...(resumeSessionId ? ['--conversation', resumeSessionId] : []),
+        ...(workerEnv.QUEEN_JOB_DIR ? ['--add-dir', workerEnv.QUEEN_JOB_DIR] : []),
         '--model', model || 'gemini-3.8-flash-low', '--mode', 'accept-edits',
+        '--dangerously-skip-permissions', '--disable-slash-commands',
         '--input-format', 'stream-json', '--output-format', 'stream-json', '--print-timeout', timeoutLabel,
         ...(!getRecordedResult ? ['--json-schema', schemaPath] : []),
-      ], { cwd, env: env || process.env, shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      ], { cwd, env: workerEnv, shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
       onSpawn?.(child);
     } catch (error) {
       reject(new Error(`Could not start AGY: ${error.message}`));
@@ -139,8 +160,6 @@ export function runAgy({ command, cwd, model, prompt, schemaPath, timeoutMs, tim
     let stderrBytes = 0;
     let timedOut = false;
     const session = trackSession({ resumeSessionId, onSession, stop: () => killProcessTree(child, 'SIGTERM') });
-    let usageValue = null;
-    const stepUsageSamples = [];
     const replyText = new Map();
     const timeout = superviseWorker(child, { timeoutMs, onTimeout: (reason) => { timedOut = reason; }, stderrPath });
     child.stdout.setEncoding('utf8');
@@ -155,48 +174,41 @@ export function runAgy({ command, cwd, model, prompt, schemaPath, timeoutMs, tim
       const eventType = event.event || event.type;
       session.observe(event.conversation_id, event.session_id, event.sessionID);
       if (eventType === 'step_update') {
-        if (event.step_update?.usage && typeof event.step_update.usage === 'object') {
-          stepUsageSamples.push({
-            value: normalizeAgyUsage(event.step_update.usage),
-            scope: 'per-request',
-            source: 'agy-step-usage',
-            sampleId: event.step_update.id || event.step_update.step_id
-              || (event.step_update.step_index !== undefined ? `agy-step-${event.step_update.step_index}` : `agy-step-${stepUsageSamples.length}`),
-          });
-        }
         // Preserve readable step text only in the private transcript channel.
         // AGY streams a reply as text_delta pieces of one step and reports a
         // tool once more when it is DONE, with its parameters and output.
         const step = event.step_update || {};
+        const key = step.step_index ?? 'reply';
         if (typeof step.text_delta === 'string') {
-          const key = step.step_index ?? 'reply';
           replyText.set(key, (replyText.get(key) || '') + step.text_delta);
-          if (step.state === 'DONE') {
-            const text = replyText.get(key).trim();
-            replyText.delete(key);
-            if (text) onTranscript?.({ kind: 'message', role: 'assistant', content: text });
-          }
-        } else if (step.step_type === 'tool' && step.state === 'DONE') {
-          const info = step.tool_info || {};
-          const output = typeof info.output === 'string' ? info.output : '';
-          const details = [info.parameters ? `Arguments:\n${JSON.stringify(info.parameters)}` : '', output ? `Output:\n${output}` : ''].filter(Boolean).join('\n\n') || JSON.stringify(info);
-          onTranscript?.({ kind: 'tool', role: 'tool', tool: step.tool_name || info.name || 'Tool', content: details, collapsed: true,
-            ...(Number.isFinite(step.duration_seconds) ? { duration_ms: Math.round(step.duration_seconds * 1000) } : {}) });
-        } else {
-          const activityText = typeof event.message === 'string' ? event.message
-            : typeof event.text === 'string' ? event.text
-              : typeof step.message === 'string' ? step.message : '';
-          if (activityText) onTranscript?.({ kind: 'activity', role: 'assistant', content: activityText });
         }
+        if (step.state === 'DONE' && replyText.has(key)) {
+          const text = replyText.get(key).trim();
+          replyText.delete(key);
+          if (text) onTranscript?.({ kind: 'message', role: 'assistant', content: text });
+        }
+        if (step.step_type === 'tool' && step.state === 'DONE') {
+          const info = step.tool_info && typeof step.tool_info === 'object' ? step.tool_info : {};
+          const tool = step.tool_name || info.name || 'tool';
+          onActivity?.({ kind: 'tool', tool });
+          onDiagnostic?.({ kind: 'tool', tool, bytes: Buffer.byteLength(line) });
+          onTranscript?.({
+            kind: 'tool',
+            tool,
+            state: step.status || step.state,
+            input: info.parameters,
+            output: info.output,
+          });
+          return;
+        }
+        const activityText = typeof event.message === 'string' ? event.message
+          : typeof event.text === 'string' ? event.text
+            : typeof step.message === 'string' ? step.message : '';
+        if (activityText) onTranscript?.({ kind: 'activity', role: 'assistant', content: activityText });
         onActivity?.({ kind: 'step' });
         onDiagnostic?.({ kind: 'step', bytes: Buffer.byteLength(line) });
       } else if (eventType === 'result') {
         finalResult = event.result?.result || event.result;
-        const usageCandidate = event.usage || event.result?.usage;
-        if (usageCandidate && typeof usageCandidate === 'object') usageValue = {
-          ...normalizeAgyUsage(usageCandidate),
-          ...(event.usage ? {} : { trusted: false }),
-        };
         if (Array.isArray(event.denied_actions) && event.denied_actions.length) finalResult = { ...finalResult, denied_actions: event.denied_actions };
       }
     };
@@ -216,34 +228,11 @@ export function runAgy({ command, cwd, model, prompt, schemaPath, timeoutMs, tim
         return error;
       };
       if (buffer.trim()) consumeLine(buffer);
-      const provider = /^(gemini|google)/i.test(String(model || '')) ? 'google' : undefined;
-      let usage;
-      if (stepUsageSamples.length) {
-        usage = aggregateUsageSamples(stepUsageSamples, {
-          adapter: 'agy', model, provider, sessionId: session.id, source: 'agy-step-usage',
-        });
-        if (usageValue && usage && usageValue.input_tokens === usage.input_tokens
-            && usageValue.output_tokens === usage.output_tokens
-            && usageValue.cache_read_tokens === usage.cache_read_tokens
-            && usageValue.reasoning_tokens === usage.reasoning_tokens
-            && usageValue.cache_write_tokens === usage.cache_write_tokens) {
-          usage.scope = 'cumulative';
-          usage.accounting_scope = 'execution';
-          usage.source = 'agy-step-usage+result-total-verified';
-        } else {
-          usage.scope = 'unknown';
-          usage.accounting_scope = 'unknown';
-          usage.complete = false;
-          usage.source = 'agy-step-usage-partial';
-        }
-      } else if (usageValue) {
-        usage = aggregateUsageSamples([{
-          value: { ...usageValue, trusted: false },
-          scope: 'unknown', accounting_scope: 'unknown', source: 'agy-result-event-unverified',
-        }], { adapter: 'agy', model, provider, sessionId: session.id, accounting_scope: 'unknown', source: 'agy-result-event-unverified' });
+      for (const [key, rawText] of replyText.entries()) {
+        const text = String(rawText || '').trim();
+        replyText.delete(key);
+        if (text) onTranscript?.({ kind: 'message', role: 'assistant', content: text });
       }
-      if (usage) onUsage?.(session.error?.code === 'session_mismatch'
-        ? { ...usage, accounting_scope: 'unknown', identity_consistent: false, trusted: false, complete: false } : usage);
       if (timedOut) return reject(withExit(describeStop('AGY', timedOut, timeoutLabel), { code: null, signal: null, timedOut: true, stderr_bytes: stderrBytes }));
       if (session.finish()) return reject(session.error);
       if (protocolError) return reject(new Error(protocolError));

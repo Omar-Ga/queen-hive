@@ -7,8 +7,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TASK_IDS, prepareFixture, evaluateFixture, visibleFiles, verifyFixtures } from './fixture.js';
-import { priceUsage, pricing } from './accounting.js';
-import { aggregateUsageSamples } from '../../src/usage.js';
 import { requestJson } from '../../src/http-client.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -314,43 +312,15 @@ async function directCodex(projectRoot, workOrder, attemptRoot) {
       if (text && (item.type === 'agent_message' || event.type === 'completed')) { try { payload = JSON.parse(text); } catch {} }
     } catch {}
   }
-  const usage = normalizeSoloCodexUsage(events);
-  return { success: result.code === 0 && !result.timedOut && payload?.status === 'completed', timedOut: result.timedOut, elapsed_ms: Date.now() - started, payload, usage, error: result.code === 0 ? null : result.stderr.slice(-2000) };
+  return { success: result.code === 0 && !result.timedOut && payload?.status === 'completed', timedOut: result.timedOut, elapsed_ms: Date.now() - started, payload, usage: [], error: result.code === 0 ? null : result.stderr.slice(-2000) };
 }
 
 export function normalizeSoloCodexUsage(events) {
-  let sessionId = null;
-  const samples = [];
-  for (const event of events) {
-    sessionId ||= event.session_id || event.sessionID || event.thread_id || event.threadId || event.thread?.id || event.session?.id || null;
-    const item = event.item || event;
-    const eventType = String(event.type || event.event || item.type || 'event');
-    const eventId = event.turn_id || event.turnId || event.id || item.id;
-    const turnUsage = event.last_token_usage || event.info?.last_token_usage || event.token_count?.info?.last_token_usage;
-    const totalUsage = event.total_token_usage || event.info?.total_token_usage || event.token_count?.info?.total_token_usage;
-    if (turnUsage && typeof turnUsage === 'object') samples.push({ value: turnUsage, scope: 'per-request', source: 'codex-turn-usage', sampleId: eventId || `turn-${samples.length}` });
-    else if (totalUsage && typeof totalUsage === 'object') samples.push({ value: totalUsage, scope: 'cumulative', source: 'codex-session-total', sampleId: eventId });
-    else if (event.usage && typeof event.usage === 'object') {
-      const last = event.usage.last_token_usage;
-      const cumulative = event.usage.total_token_usage;
-      if (last && typeof last === 'object') samples.push({ value: last, scope: 'per-request', source: 'codex-turn-usage', sampleId: eventId || `turn-${samples.length}` });
-      else samples.push({ value: cumulative || event.usage, scope: cumulative ? 'cumulative' : (event.usage.scope || (eventType === 'turn.completed' ? 'cumulative' : 'unknown')), source: 'codex-event-usage', sampleId: eventId });
-    }
-  }
-  const usage = aggregateUsageSamples(samples, { adapter: 'codex', model: 'gpt-6.1-sol', provider: 'openai', sessionId, source: 'codex-json-events' });
-  return usage ? [{ ...usage, role: 'solo' }] : [];
+  return [];
 }
 
 function nodeUsage(job, role) {
-  const nodes = job?.node_runs || [];
-  const records = nodes.flatMap((node, index) => {
-    const usage = node.usage;
-    const common = { provider: usage?.provider || node.adapter || node.type || null, model: usage?.model || node.model || null, role: node.id || ['planner', 'coder', 'reviewer'][index] || role, stage: role, session_id: usage?.session_id || null, trusted: usage?.trusted, source: usage?.source || 'queen-job-node' };
-    if (Array.isArray(usage?.request_usage) && usage.request_usage.length) return usage.request_usage.map((sample) => ({ ...common, ...sample, provider: sample.provider || common.provider, model: sample.model || common.model, role: common.role, session_id: sample.session_id || common.session_id, scope: 'per-request' }));
-    return [{ ...common, ...(usage || {}), scope: usage?.scope || 'unknown' }];
-  });
-  if (role === 'queen') for (const [index, id] of ['planner', 'coder', 'reviewer'].entries()) if (!nodes.some((node) => node.id === id)) records.push({ role: id, stage: 'queen', provider: ['openai', 'google', 'meta'][index], model: ['gpt-6.1-sol', 'gemini-3.8-flash-high', 'opencode/muse-spark-1.3-contributor-free'][index], session_id: null, scope: 'unknown', source: 'stage-invoked-without-usage-evidence' });
-  return records;
+  return [];
 }
 
 export async function handoffWasDelivered(prompt, handoff, execution, sourceId) {
@@ -384,7 +354,6 @@ async function runQueenAttempt(projectRoot, workOrder, attemptRoot, wrappers, de
     const codeSnapshot = snapshotAvailable ? snapshotCandidate : projectRoot;
     const beforeReview = await treeDigest(snapshotCandidate).catch(() => null);
     const afterReview = await treeDigest(path.join(roleDir, 'after-review')).catch(() => null);
-    const usage = nodeUsage(job, 'queen');
     const transcriptTools = Object.entries(outcome.transcripts || {}).flatMap(([nodeId, events]) => events.flatMap((event) => {
       const name = event.tool || event.name || event.function?.name || event.item?.name || '';
       return typeof name === 'string' && /web|browser|mcp|subagent|delegate|skill/i.test(name) ? [{ node_id: nodeId, name }] : [];
@@ -403,8 +372,8 @@ async function runQueenAttempt(projectRoot, workOrder, attemptRoot, wrappers, de
     };
     const plannerEdited = Boolean(beforePlan && afterPlan && beforePlan.hash !== afterPlan.hash);
     const reviewerEdited = Boolean(beforeReview && afterReview && beforeReview.hash !== afterReview.hash);
-    await json(path.join(attemptRoot, 'stages.json'), { nodes: nodeRuns, handoffs, role_integrity: { planner_tree_before: beforePlan?.hash || null, planner_tree_after: afterPlan?.hash || null, planner_edited: plannerEdited, review_tree_before: beforeReview?.hash || null, review_tree_after: afterReview?.hash || null, reviewer_edited: reviewerEdited, snapshots_available: Boolean(beforePlan && afterPlan && beforeReview && afterReview), implementation_snapshot: codeSnapshot }, implementation_snapshot: codeSnapshot, usage });
-    return { status: job.status || (outcome.timedOut ? 'timed_out' : 'failed'), timedOut: outcome.timedOut, elapsed_ms: outcome.elapsed_ms, plan, coder, reviewer, handoffs, handoffDelivery, prohibited_tool_activity: transcriptTools, roleIntegrity: { plannerEdited, reviewerEdited, snapshotsAvailable: Boolean(beforePlan && afterPlan && beforeReview && afterReview) }, implementationPath: codeSnapshot, usage, job };
+    await json(path.join(attemptRoot, 'stages.json'), { nodes: nodeRuns, handoffs, role_integrity: { planner_tree_before: beforePlan?.hash || null, planner_tree_after: afterPlan?.hash || null, planner_edited: plannerEdited, review_tree_before: beforeReview?.hash || null, review_tree_after: afterReview?.hash || null, reviewer_edited: reviewerEdited, snapshots_available: Boolean(beforePlan && afterPlan && beforeReview && afterReview), implementation_snapshot: codeSnapshot }, implementation_snapshot: codeSnapshot });
+    return { status: job.status || (outcome.timedOut ? 'timed_out' : 'failed'), timedOut: outcome.timedOut, elapsed_ms: outcome.elapsed_ms, plan, coder, reviewer, handoffs, handoffDelivery, prohibited_tool_activity: transcriptTools, roleIntegrity: { plannerEdited, reviewerEdited, snapshotsAvailable: Boolean(beforePlan && afterPlan && beforeReview && afterReview) }, implementationPath: codeSnapshot, job };
   } finally { await releaseQueen(service, attemptRoot); }
 }
 
@@ -424,24 +393,22 @@ async function attempt({ root, anonId, taskId, rep, arm, order, wrappers, fixtur
   const baseline = path.join(privateRoot, 'starter'); await cp(project, baseline, { recursive: true });
   const workOrder = await readFile(path.join(dir, 'tasks', taskId, 'TASK.md'), 'utf8');
   const started = Date.now();
-  let status, implementationPath = project, usage = [], handoffs = {}, handoffDelivery = {}, reviewer = null, roleIntegrity = {};
+  let status, implementationPath = project, handoffs = {}, handoffDelivery = {}, reviewer = null, roleIntegrity = {};
   try {
     await json(path.join(privateRoot, 'invocation.json'), { state: 'started', invocation_started_at: new Date(started).toISOString(), anonymous_id: anonId, task_id: taskId, repetition: rep, arm });
     if (arm === 'solo') {
       const output = await directCodex(project, workOrder, privateRoot);
-      status = output.success ? 'succeeded' : output.timedOut ? 'timed_out' : 'failed'; usage = output.usage;
+      status = output.success ? 'succeeded' : output.timedOut ? 'timed_out' : 'failed';
       await json(path.join(privateRoot, 'solo-result.json'), output);
     } else {
       const output = await runQueenAttempt(project, workOrder, privateRoot, wrappers, started + timeoutMs);
-      status = output.status; usage = output.usage; handoffs = output.handoffs; handoffDelivery = output.handoffDelivery; reviewer = output.reviewer; roleIntegrity = { ...output.roleIntegrity, prohibitedToolActivity: output.prohibited_tool_activity || [] }; implementationPath = output.implementationPath;
+      status = output.status; handoffs = output.handoffs; handoffDelivery = output.handoffDelivery; reviewer = output.reviewer; roleIntegrity = { ...output.roleIntegrity, prohibitedToolActivity: output.prohibited_tool_activity || [] }; implementationPath = output.implementationPath;
       await json(path.join(privateRoot, 'queen-result.json'), output);
     }
   } catch (error) {
     // Leave invocation recoverable; never score a project while its worker may edit it.
     if (error.monitoringUncertain) throw error;
     status = 'infrastructure_failure'; await json(path.join(privateRoot, 'failure.json'), { message: error.message, stack: error.stack });
-    if (arm === 'queen' && !usage.length) usage = ['planner', 'coder', 'reviewer'].map((role, index) => ({ role, stage: 'queen', provider: ['openai', 'google', 'meta'][index], model: ['gpt-6.1-sol', 'gemini-3.8-flash-high', 'opencode/muse-spark-1.3-contributor-free'][index], session_id: null, scope: 'unknown', source: 'stage-invoked-without-usage-evidence' }));
-    if (arm === 'solo' && !usage.length) usage = [{ role: 'solo', stage: 'solo', provider: 'openai', model: 'gpt-6.1-sol', session_id: null, scope: 'unknown', source: 'invocation-without-usage-evidence' }];
   }
   const elapsed = Date.now() - started;
   const frozen = path.join(privateRoot, 'frozen-artifact'); await cp(implementationPath, frozen, { recursive: true });
@@ -459,10 +426,9 @@ async function attempt({ root, anonId, taskId, rep, arm, order, wrappers, fixtur
   await cp(frozen, blindArtifact, { recursive: true });
   const visible = await visibleFiles(taskId);
   await json(path.join(blindRoot, 'score.json'), { artifact_id: anonId, task_id: taskId, evaluation: { corePassed: evaluation.corePassed, coreScore: evaluation.coreScore, detailScore: evaluation.detailScore, machineScore: evaluation.machineScore, checks: evaluation.checks }, subjective: { maintainability_points: null, tests_docs_points: null, evidence: null }, status: 'awaiting_blind_review', artifact_path: 'artifact' });
-  const usageCost = priceUsage(usage.map((item) => ({ ...item, role: item.role || item.stage || (arm === 'solo' ? 'solo' : 'queen') })));
-  await json(path.join(privateRoot, 'result.json'), { anonymous_id: anonId, task_id: taskId, repetition: rep, arm, status, elapsed_ms: elapsed, evaluation_ms: evaluationMs, evaluation, final_acceptance: null, acceptance_pending_blind_review: true, usage: safe(usage), stage_costs: Object.fromEntries(['planner', 'coder', 'reviewer', 'solo'].map((role) => [role, priceUsage(usage.filter((entry) => (entry.role || entry.stage) === role))])), cost: usageCost, handoffs: safe(handoffs), handoff_delivery: handoffDelivery, reviewer: safe(reviewer), role_integrity: roleIntegrity, role_violation: roleViolation, fixture_policy_violation: fixturePolicyViolation, project_digest: await treeDigest(frozen), visible_files: visible, private_project: project, scored_project: frozen });
+  await json(path.join(privateRoot, 'result.json'), { anonymous_id: anonId, task_id: taskId, repetition: rep, arm, status, elapsed_ms: elapsed, evaluation_ms: evaluationMs, evaluation, final_acceptance: null, acceptance_pending_blind_review: true, handoffs: safe(handoffs), handoff_delivery: handoffDelivery, reviewer: safe(reviewer), role_integrity: roleIntegrity, role_violation: roleViolation, fixture_policy_violation: fixturePolicyViolation, project_digest: await treeDigest(frozen), visible_files: visible, private_project: project, scored_project: frozen });
   process.stdout.write(`Completed anonymous attempt ${anonId} (${++attempt.done}/18)\n`);
-  return { anonId, taskId, rep, arm, status, elapsed_ms: elapsed, automated_score: evaluation.machineScore, core_passed: evaluation.corePassed, cost_status: usageCost.status };
+  return { anonId, taskId, rep, arm, status, elapsed_ms: elapsed, automated_score: evaluation.machineScore, core_passed: evaluation.corePassed };
 }
 
 export async function finalizeInterruptedAttempt(root, assignment) {
@@ -487,27 +453,6 @@ export async function finalizeInterruptedAttempt(root, assignment) {
   const savedSolo = await readJson(path.join(privateRoot, 'solo-result.json')).catch(() => null);
   const savedJob = await readJson(path.join(privateRoot, 'queen-job.json')).catch(() => null);
   const savedStages = await readJson(path.join(privateRoot, 'stages.json')).catch(() => null);
-  let usage = savedQueen?.usage || savedSolo?.usage || [];
-  if (!usage.length && arm === 'queen' && savedJob?.job) {
-    const invoked = (savedJob.job.node_runs || []).filter((node) => !['pending', 'queued', 'skipped'].includes(node.status));
-    usage = invoked.flatMap((node) => nodeUsage({ node_runs: [node] }, 'partial').map((item) => ({ ...item, stage: 'queen' })));
-  }
-  if (!usage.length && arm === 'solo') {
-    const process = await readJson(path.join(privateRoot, 'solo-process.json')).catch(() => null);
-    if (process?.stdout) {
-      const events = process.stdout.split(/\r?\n/).flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
-      usage = normalizeSoloCodexUsage(events);
-    }
-  }
-  if (!usage.length) {
-    if (arm === 'solo') usage = [{ role: 'solo', stage: 'solo', provider: 'openai', model: 'gpt-6.1-sol', session_id: null, scope: 'unknown', source: 'interrupted-invocation-without-usage-evidence' }];
-    else {
-      const invoked = (savedJob?.job?.node_runs || []).filter((node) => !['pending', 'queued', 'skipped'].includes(node.status));
-      usage = invoked.length
-        ? invoked.map((node) => ({ role: node.id, stage: 'queen', provider: node.adapter || node.type || null, model: node.model || null, session_id: null, scope: 'unknown', source: 'invoked-stage-without-usage-evidence' }))
-        : [{ role: 'queen', stage: 'queen', provider: null, model: null, session_id: null, scope: 'unknown', source: 'interrupted-queen-chain-without-stage-evidence' }];
-    }
-  }
   const project = path.join(privateRoot, 'project');
   const savedPath = savedQueen?.implementationPath || savedQueen?.implementation_snapshot || savedStages?.implementation_snapshot;
   const hasPreReviewSnapshot = Boolean(savedPath && await fileExists(savedPath));
@@ -531,15 +476,12 @@ export async function finalizeInterruptedAttempt(root, assignment) {
   const entries = await readdir(privateRoot, { withFileTypes: true });
   const recoveredStatus = hasArtifact ? 'interrupted' : 'infrastructure_failure';
   await json(path.join(privateRoot, 'recovery.json'), { status: hasArtifact ? 'interrupted_finalized' : 'infrastructure_failure_finalized', reason: hasArtifact ? 'Invocation marker exists but no completed result was persisted when resume began.' : 'Invocation marker exists but no project or frozen artifact survived recovery.', invocation_started_at: invocation.invocation_started_at, recovered_at: new Date().toISOString(), replayed: false, artifact_provenance: !hasArtifact ? 'artifact unavailable; no score or quality claim' : arm === 'queen' && !hasPreReviewSnapshot ? 'uncertain project fallback; reviewer may have changed files, therefore role violation is recorded' : 'saved participant project or pre-review snapshot', retained_evidence_files: entries.filter((entry) => entry.isFile()).map((entry) => entry.name).filter((name) => !['recovery.json', 'result.json'].includes(name)) });
-  const usageCost = priceUsage(usage.map((item) => ({ ...item, role: item.role || item.stage || (arm === 'solo' ? 'solo' : 'queen') })));
   const roleIntegrity = savedQueen?.roleIntegrity || savedStages?.role_integrity || { snapshotsAvailable: false, plannerEdited: null, reviewerEdited: null };
   await json(resultPath, {
     anonymous_id: anonId, task_id: taskId, repetition: rep, arm, status: recoveredStatus, elapsed_ms: null, evaluation_ms: evaluationMs, evaluation,
     final_acceptance: null, acceptance_pending_blind_review: true, recovery_status: 'partial_interrupted_attempt',
     artifact_provenance: arm === 'queen' && !hasPreReviewSnapshot ? 'uncertain project fallback' : 'saved participant project or pre-review snapshot',
-    usage: safe(usage),
-    stage_costs: Object.fromEntries(['planner', 'coder', 'reviewer', 'solo'].map((role) => [role, priceUsage(usage.filter((entry) => (entry.role || entry.stage) === role))])),
-    cost: usageCost, handoffs: savedQueen?.handoffs || {}, handoff_delivery: savedQueen?.handoffDelivery || {}, reviewer: savedQueen?.reviewer || null,
+    handoffs: savedQueen?.handoffs || {}, handoff_delivery: savedQueen?.handoffDelivery || {}, reviewer: savedQueen?.reviewer || null,
     role_integrity: roleIntegrity, role_violation: arm === 'queen' && !hasPreReviewSnapshot ? true : null,
     fixture_policy_violation: evaluation ? hasFixturePolicyViolation(evaluation) : null, project_digest: hasArtifact ? await treeDigest(frozen) : null, visible_files: await visibleFiles(taskId), private_project: project, scored_project: hasArtifact ? frozen : null,
   });
@@ -565,7 +507,7 @@ async function filesUnder(root) {
 }
 
 async function frozenInputs() {
-  const paths = [path.join(repo, 'package.json'), path.join(repo, 'package-lock.json'), path.join(repo, 'src/service.js'), path.join(repo, 'src/proc.js'), path.join(repo, 'src/usage.js'), ...['agy', 'codex', 'opencode'].map((name) => path.join(repo, 'src/adapters', `${name}.js`)), path.join(dir, 'README.md'), path.join(dir, 'fixture.js'), path.join(dir, 'evaluate-one.mjs'), path.join(dir, 'accounting.js'), path.join(dir, 'pricing.json'), path.join(dir, 'runner.mjs'), path.join(dir, 'capture.mjs'), ...await filesUnder(path.join(dir, 'tasks')), ...await filesUnder(path.join(dir, 'references'))];
+  const paths = [path.join(repo, 'package.json'), path.join(repo, 'package-lock.json'), path.join(repo, 'src/service.js'), path.join(repo, 'src/proc.js'), ...['agy', 'codex', 'opencode'].map((name) => path.join(repo, 'src/adapters', `${name}.js`)), path.join(dir, 'README.md'), path.join(dir, 'fixture.js'), path.join(dir, 'evaluate-one.mjs'), path.join(dir, 'runner.mjs'), path.join(dir, 'capture.mjs'), ...await filesUnder(path.join(dir, 'tasks')), ...await filesUnder(path.join(dir, 'references'))];
   const records = [];
   for (const file of [...new Set(paths)].sort()) records.push([path.relative(repo, file).split(path.sep).join('/'), sha(await readFile(file))]);
   return { files: records, hash: sha(JSON.stringify(records)) };
@@ -678,9 +620,9 @@ async function preflight(root, { confirm = false } = {}) {
   if (queen.status !== 'succeeded' || !exact || !handoffDelivered || !immediateHandoffOnly || !resultsStructured || !probeCreated || !rolesClean) {
     throw new Error(`Queen probe failed: ${JSON.stringify({ status: queen.status, exact, handoffDelivered, immediateHandoffOnly, resultsStructured, probeCreated, rolesClean })}`);
   }
-  const checks = { status: 'passed', paid_execution_probe: 'passed', requested: ['gpt-6.1-sol/medium', 'gemini-3.8-flash-high', 'opencode/muse-spark-1.3-contributor-free/xhigh'], catalogs, cli_versions: cliVersions, capabilities, direct_codex_structured_result: true, queen_models_and_efforts_exact: true, noninteractive_execution: true, structured_results: true, immediate_handoffs_only: true, planner_and_reviewer_read_only: true, smoke_usage: queen.usage, fixture_results: fixtureResults, limitations: ['Benchmark prompts disable delegation, web research, MCP and external skills at the task-policy level. Codex ignores user configuration and disables configured web/MCP/multi-agent features; AGY/OpenCode preserve their authenticated CLI profiles and are checked for role violations. No universal OS-level filesystem sandbox is imposed on the read-only roles.'], timestamp: new Date().toISOString() };
+  const checks = { status: 'passed', paid_execution_probe: 'passed', requested: ['gpt-6.1-sol/medium', 'gemini-3.8-flash-high', 'opencode/muse-spark-1.3-contributor-free/xhigh'], catalogs, cli_versions: cliVersions, capabilities, direct_codex_structured_result: true, queen_models_and_efforts_exact: true, noninteractive_execution: true, structured_results: true, immediate_handoffs_only: true, planner_and_reviewer_read_only: true, fixture_results: fixtureResults, limitations: ['Benchmark prompts disable delegation, web research, MCP and external skills at the task-policy level. Codex ignores user configuration and disables configured web/MCP/multi-agent features; AGY/OpenCode preserve their authenticated CLI profiles and are checked for role violations. No universal OS-level filesystem sandbox is imposed on the read-only roles.'], timestamp: new Date().toISOString() };
   await json(path.join(root, 'preflight.json'), checks);
-  process.stdout.write(`Paid model probes passed; the 18-run suite is ready. Pricing snapshot ${pricing.snapshot_date}.\n`);
+  process.stdout.write('Paid model probes passed; the 18-run suite is ready.\n');
   process.stdout.write(`Use QUALITY_RUN_DIR=${root} for the scored run.\n`);
   return checks;
 }
@@ -749,7 +691,7 @@ async function runAll(root, confirm, resume = false) {
     assignments = validateAttemptAssignments(await readJson(mappingPath).catch(() => null));
   } else {
     if (await fileExists(manifestPath) || await fileExists(mappingPath) || await fileExists(path.join(root, 'private', 'progress.json'))) throw new Error('This run already has assignment state. Use `resume <run-dir>` to continue it; the mapping will not be replaced.');
-    const manifest = { ...expectedManifest(root), created_at: new Date().toISOString(), pricing_snapshot: pricing.snapshot_date };
+    const manifest = { ...expectedManifest(root), created_at: new Date().toISOString() };
     assignments = buildAttemptPlan().map((item) => ({ anonymous_id: `R-${randomBytes(4).toString('hex').toUpperCase()}`, ...item }));
     await json(manifestPath, manifest);
     await json(mappingPath, assignments);
@@ -815,23 +757,19 @@ async function renderReport(root) {
     const durations = selected.map((row) => row.elapsed_ms).filter(Number.isFinite).sort((a, b) => a - b);
     const evalDurations = selected.map((row) => row.evaluation_ms).filter(Number.isFinite).sort((a, b) => a - b);
     const scoreValues = selected.map((row) => row.score).filter(Number.isFinite).sort((a, b) => a - b);
-    const apiCost = aggregateInterval(selected, 'standard_api_equivalent_usd');
-    const contributorCost = aggregateInterval(selected, 'contributor_equivalent_usd');
-    const actualCosts = selected.map((row) => row.cost?.actual_provider_reported_usd).filter(Boolean);
     const successes = selected.filter((row) => row.acceptable).length;
-    return [arm, { attempts: selected.length, acceptable: successes, pass_rate: selected.length ? selected.filter((row) => row.evaluation?.corePassed === true).length / selected.length : null, median_score: scoreValues.length ? scoreValues[scoreValues.length >> 1] : null, min_score: scoreValues[0] ?? null, max_score: scoreValues.at(-1) ?? null, elapsed_ms: durations.length ? { min: durations[0], median: durations[durations.length >> 1], max: durations.at(-1) } : null, evaluation_overhead_ms: evalDurations.length ? { min: evalDurations[0], median: evalDurations[evalDurations.length >> 1], max: evalDurations.at(-1) } : null, standard_api_equivalent_usd: apiCost, contributor_equivalent_usd: contributorCost, actual_provider_reported_usd: actualCosts.length === selected.length && actualCosts.every((cost) => cost.complete) ? { amount: actualCosts.reduce((sum, cost) => sum + cost.amount, 0), records: actualCosts.reduce((sum, cost) => sum + cost.records, 0), complete: true } : null, cost_per_acceptable_completion: apiCost && successes ? { min: apiCost.min / successes, max: apiCost.max / successes, complete: apiCost.complete } : null }];
+    return [arm, { attempts: selected.length, acceptable: successes, pass_rate: selected.length ? selected.filter((row) => row.evaluation?.corePassed === true).length / selected.length : null, median_score: scoreValues.length ? scoreValues[scoreValues.length >> 1] : null, min_score: scoreValues[0] ?? null, max_score: scoreValues.at(-1) ?? null, elapsed_ms: durations.length ? { min: durations[0], median: durations[durations.length >> 1], max: durations.at(-1) } : null, evaluation_overhead_ms: evalDurations.length ? { min: evalDurations[0], median: evalDurations[evalDurations.length >> 1], max: evalDurations.at(-1) } : null }];
   }));
   const queenWins = TASK_IDS.map((taskId) => {
     const solo = rows.filter((row) => row.task_id === taskId && row.arm === 'solo');
     const queen = rows.filter((row) => row.task_id === taskId && row.arm === 'queen');
-    const decision = qualifyTask({ solo: solo.map((row) => ({ score: row.score, acceptable: row.acceptable, cost: row.cost })), queen: queen.map((row) => ({ score: row.score, acceptable: row.acceptable, cost: row.cost })) });
+    const decision = qualifyTask({ solo: solo.map((row) => ({ score: row.score, acceptable: row.acceptable })), queen: queen.map((row) => ({ score: row.score, acceptable: row.acceptable })) });
     return { task_id: taskId, ...decision };
   });
-  const data = { generated_at: new Date().toISOString(), pricing_snapshot: pricing.snapshot_date, pricing_sources: pricing.sources, scoring_complete: scoreValid, scoring: 'core 60 + detailed behavior/compatibility 20 + blinded human maintainability 10 + tests/documentation 10; minimum 85 and all core requirements pass', summary, task_results: queenWins, attempts: rows.map((row) => ({ anonymous_id: row.anonymous_id, task_id: row.task_id, repetition: row.repetition, configuration: row.arm, status: row.status, recovery_status: row.recovery_status || null, artifact_provenance: row.artifact_provenance || null, infrastructure_failure: row.status === 'infrastructure_failure' ? row.status : null, elapsed_ms: row.elapsed_ms, evaluation_ms: row.evaluation_ms, machine_score: row.evaluation?.machineScore ?? null, human_score: row.human.maintainability_points + row.human.tests_docs_points, total_score: Number.isFinite(row.score) ? row.score : null, core_passed: row.evaluation?.corePassed ?? null, acceptable: row.acceptable, cost: row.cost, stage_costs: row.stage_costs, role_integrity: row.role_integrity, role_violation: row.role_violation, fixture_policy_violation: row.fixture_policy_violation, usage_evidence: row.usage, handoff_delivery: row.handoff_delivery, handoff_fidelity: row.human.handoff_fidelity, reviewer_quality: row.human.reviewer_quality, supplemental_spec_findings: row.human.supplemental_spec_findings || [] })), handoff_and_review_analysis: rows.map((row) => ({ anonymous_id: row.anonymous_id, planner_handoff: row.handoffs?.planner || null, coder_handoff: row.handoffs?.coder || null, reviewer_report: row.reviewer?.result || null, handoff_fidelity: row.human.handoff_fidelity, reviewer_quality: row.human.reviewer_quality, supplemental_spec_findings: row.human.supplemental_spec_findings || [], role_integrity: row.role_integrity })), attempt_counts: rows.length, pilot_note: 'Three repetitions per arm are a pilot, not proof of broad statistical superiority.' };
+  const data = { generated_at: new Date().toISOString(), scoring_complete: scoreValid, scoring: 'core 60 + detailed behavior/compatibility 20 + blinded human maintainability 10 + tests/documentation 10; minimum 85 and all core requirements pass', summary, task_results: queenWins, attempts: rows.map((row) => ({ anonymous_id: row.anonymous_id, task_id: row.task_id, repetition: row.repetition, configuration: row.arm, status: row.status, recovery_status: row.recovery_status || null, artifact_provenance: row.artifact_provenance || null, infrastructure_failure: row.status === 'infrastructure_failure' ? row.status : null, elapsed_ms: row.elapsed_ms, evaluation_ms: row.evaluation_ms, machine_score: row.evaluation?.machineScore ?? null, human_score: row.human.maintainability_points + row.human.tests_docs_points, total_score: Number.isFinite(row.score) ? row.score : null, core_passed: row.evaluation?.corePassed ?? null, acceptable: row.acceptable, role_integrity: row.role_integrity, role_violation: row.role_violation, fixture_policy_violation: row.fixture_policy_violation, handoff_delivery: row.handoff_delivery, handoff_fidelity: row.human.handoff_fidelity, reviewer_quality: row.human.reviewer_quality, supplemental_spec_findings: row.human.supplemental_spec_findings || [] })), handoff_and_review_analysis: rows.map((row) => ({ anonymous_id: row.anonymous_id, planner_handoff: row.handoffs?.planner || null, coder_handoff: row.handoffs?.coder || null, reviewer_report: row.reviewer?.result || null, handoff_fidelity: row.human.handoff_fidelity, reviewer_quality: row.human.reviewer_quality, supplemental_spec_findings: row.human.supplemental_spec_findings || [], role_integrity: row.role_integrity })), attempt_counts: rows.length, pilot_note: 'Three repetitions per arm are a pilot, not proof of broad statistical superiority.' };
   await json(path.join(root, 'report.json'), data);
-  const amount = (value) => value ? value.min === value.max ? `$${value.min.toFixed(4)}` : `$${value.min.toFixed(4)}–$${value.max.toFixed(4)}` : 'inconclusive';
   const count = (values) => Array.isArray(values) ? values.length : 'not audited';
-  const markdown = [`# Quality per API-equivalent dollar`, '', `Generated ${data.generated_at}; pricing snapshot ${pricing.snapshot_date}.`, '', `| Configuration | Attempts | Core pass rate | Median score | Elapsed min / median / max | Standard API-equivalent USD | Contributor equivalent USD | Acceptable completions | Cost per acceptable |`, `|---|---:|---:|---:|---|---:|---:|---:|---:|`, ...arms.map((arm) => { const row = summary[arm]; const duration = row.elapsed_ms ? `${row.elapsed_ms.min}/${row.elapsed_ms.median}/${row.elapsed_ms.max} ms` : '—'; return `| ${arm} | ${row.attempts} | ${row.pass_rate === null ? '—' : `${(row.pass_rate * 100).toFixed(0)}%`} | ${row.median_score ?? 'pending'} | ${duration} | ${amount(row.standard_api_equivalent_usd)} | ${amount(row.contributor_equivalent_usd)} | ${row.acceptable} | ${amount(row.cost_per_acceptable_completion)} |`; }), '', 'Evaluation overhead is measured separately and excluded from participant elapsed time. Actual provider charges appear separately in `report.json` only when coverage is complete.', '', '## Per-task workflow result', '', ...queenWins.map((row) => `- ${row.task_id}: ${row.workflow_win ? 'workflow win' : row.reason}`), '', '## Handoff and review audit', '', ...rows.filter((row) => row.arm === 'queen').map((row) => `- ${row.anonymous_id}: handoff omissions ${count(row.human.handoff_fidelity.omitted_requirements)}, lost discoveries ${count(row.human.handoff_fidelity.lost_discoveries)}, unsupported claims ${count(row.human.handoff_fidelity.unsupported_claims)}, resulting defects ${count(row.human.handoff_fidelity.resulting_defects)}; reviewer true positives ${count(row.human.reviewer_quality.true_positives)}, false positives ${count(row.human.reviewer_quality.false_positives)}, missed defects ${count(row.human.reviewer_quality.missed_defects)}.`), '', 'Per-attempt usage evidence, incomplete categories, role checks, and pricing provenance are in `report.json`.', 'Three repetitions per arm are a pilot and do not establish broad statistical superiority.', ''];
+  const markdown = [`# Quality benchmark report`, '', `Generated ${data.generated_at}.`, '', `| Configuration | Attempts | Core pass rate | Median score | Elapsed min / median / max | Acceptable completions |`, `|---|---:|---:|---:|---|---:|`, ...arms.map((arm) => { const row = summary[arm]; const duration = row.elapsed_ms ? `${row.elapsed_ms.min}/${row.elapsed_ms.median}/${row.elapsed_ms.max} ms` : '—'; return `| ${arm} | ${row.attempts} | ${row.pass_rate === null ? '—' : `${(row.pass_rate * 100).toFixed(0)}%`} | ${row.median_score ?? 'pending'} | ${duration} | ${row.acceptable} |`; }), '', 'Evaluation overhead is measured separately and excluded from participant elapsed time.', '', '## Per-task workflow result', '', ...queenWins.map((row) => `- ${row.task_id}: ${row.workflow_win ? 'workflow win' : row.reason}`), '', '## Handoff and review audit', '', ...rows.filter((row) => row.arm === 'queen').map((row) => `- ${row.anonymous_id}: handoff omissions ${count(row.human.handoff_fidelity.omitted_requirements)}, lost discoveries ${count(row.human.handoff_fidelity.lost_discoveries)}, unsupported claims ${count(row.human.handoff_fidelity.unsupported_claims)}, resulting defects ${count(row.human.handoff_fidelity.resulting_defects)}; reviewer true positives ${count(row.human.reviewer_quality.true_positives)}, false positives ${count(row.human.reviewer_quality.false_positives)}, missed defects ${count(row.human.reviewer_quality.missed_defects)}.`), '', 'Three repetitions per arm are a pilot and do not establish broad statistical superiority.', ''];
   await writeFile(path.join(root, 'report.md'), markdown.join('\n'));
 }
 
