@@ -32,7 +32,7 @@ import { defaultDataDir, findExecutable, isWindows, prependPath, spawnCli } from
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const port = Number(process.env.QUEEN_PORT || 4174);
 const host = '127.0.0.1';
-const printTimeout = process.env.QUEEN_PRINT_TIMEOUT || '30m';
+const printTimeout = process.env.QUEEN_PRINT_TIMEOUT || '0s';
 const printTimeoutMs = parseDuration(printTimeout);
 const dataDir = path.resolve(process.env.QUEEN_DATA_DIR || defaultDataDir());
 // Shipped template agents and workflow templates; a broken catalog stops startup.

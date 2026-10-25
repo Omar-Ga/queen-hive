@@ -117,7 +117,8 @@ export function superviseWorker(child, { timeoutMs, onTimeout, stderrPath = null
     const killTimer = setTimeout(() => { signalTree('SIGKILL'); releasePipes(); }, TIMEOUT_KILL_GRACE_MS);
     killTimer.unref?.();
   };
-  const timeoutTimer = setTimeout(() => stop('limit'), timeoutMs);
+  // Zero disables the wall-clock limit for externally monitored workers.
+  const timeoutTimer = timeoutMs === 0 ? null : setTimeout(() => stop('limit'), timeoutMs);
   // Stall watchdog: a worker that emits nothing at all on stdout or stderr
   // for the idle window is stopped instead of holding the job until the
   // full time limit. QUEEN_WORKER_IDLE_TIMEOUT_MS=0 disables it.
