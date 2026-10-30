@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { requestJson } from './http-client.js';
 import { configCommand } from './cli-config.js';
 import { personalityCommand } from './cli-personality.js';
-import { installSkillCommand } from './cli-install.js';
+import { setupCommand } from './cli-install.js';
 import { serviceCommand } from './cli-service.js';
 import { doctorCommand } from './cli-doctor.js';
 import { defaultDataDir } from './platform.js';
@@ -20,10 +20,11 @@ const TERMINAL_STATUSES = new Set(['succeeded', 'stopped', 'failed', 'canceled',
 function usage() {
   process.stderr.write(
     'Usage:\n' +
-    '  queenctl submit <work-order.md> [--submission-id <id>] [--checks <file.json>] [--workflow <name-or-id>] [--skip-before-run]\n' +
+    '  queenctl submit <work-order.md> [--submission-id <id>] [--checks <file.json>] [--workflow <name-or-id>] [--skip-before-run] [--from <job-id>]\n' +
     '  queenctl doctor\n' +
     '  queenctl service start | stop [--force] | status\n' +
-    '  queenctl install-skill [--dir <skills-folder>]... [--copy] [--force]\n' +
+    '  queenctl setup [--harness <ids|all|detected>] [--scope global|local] [--project <dir>] [--copy|--link] [--dir <skills-folder>]... [--yes] [--force]\n' +
+    '  queenctl setup --detect | --uninstall\n' +
     '  queenctl personality [show [<id>] | list | use <id>]\n' +
     '  queenctl agents | agent show <agent>\n' +
     '  queenctl templates | template show <template> [--adapter <type>]\n' +
@@ -44,6 +45,7 @@ function usage() {
     '  queenctl models [--adapter <type>] [--refresh]\n' +
     '  queenctl skills | skills import <folder>\n' +
     '  queenctl jobs [--status <status>] [--limit <n>]\n' +
+    '  queenctl jobs prune [--job <id> | --older-than <days>] [--all-projects] [--dry-run]\n' +
     '  queenctl wait <job-id> [--quiet]\n' +
     '  queenctl status <job-id> [--quiet]\n' +
     '  queenctl cancel <job-id> [--reason <text>]\n' +
@@ -114,6 +116,7 @@ function printAcceptance(accepted, fallbackSubmissionId) {
     ...(accepted.workflow_id ? { workflow_id: accepted.workflow_id } : {}),
     ...(accepted.workflow_name ? { workflow_name: accepted.workflow_name } : {}),
     ...(accepted.workspace_path ? { workspace_path: accepted.workspace_path } : {}),
+    ...(accepted.from_job_id ? { from_job_id: accepted.from_job_id } : {}),
   })}\n`);
 }
 
@@ -177,6 +180,7 @@ function printFinal(job, { compact = false } = {}) {
       ...(job.error != null ? { error: brief(job.error) } : {}),
       ...(typeof job.error === 'string' && job.error.length > 600 ? { error_truncated: true } : {}),
       ...(job.project_root ? { project_root: job.project_root } : {}),
+      ...(job.job_dir ? { job_dir: job.job_dir } : {}),
       ...(job.workspace_path ? { workspace_path: job.workspace_path } : {}),
       ...(job.acceptance_status && job.acceptance_status !== 'not_configured' ? { acceptance_status: job.acceptance_status } : {}),
       ...(job.loop ? { loop: { status: job.loop.status, pass: job.loop.pass, max_passes: job.loop.max_passes } } : {}),
@@ -209,6 +213,7 @@ function printFinal(job, { compact = false } = {}) {
     ...(job.acceptance_status ? { acceptance_status: job.acceptance_status } : {}),
     ...(Array.isArray(job.acceptance_results) ? { acceptance_results: job.acceptance_results } : {}),
     workflow_version: job.workflow_version,
+    ...(job.job_dir ? { job_dir: job.job_dir } : {}),
     workspace_path: job.workspace_path,
     loop: job.loop,
     active_execution_id: job.active_execution_id,
@@ -226,18 +231,20 @@ try {
     let checksFile = null;
     let workflowSelector = null;
     let skipBeforeRun = false;
+    let fromJob = null;
     const seenFlags = new Set();
     for (let i = 1; i < args.length; i++) {
       const flag = args[i];
-      if (flag === '--submission-id' || flag === '--checks' || flag === '--workflow') {
+      if (flag === '--submission-id' || flag === '--checks' || flag === '--workflow' || flag === '--from') {
         const value = args[i + 1];
-        if (value === undefined || value === '' || value === '--submission-id' || value === '--checks' || value === '--workflow') usage();
+        if (value === undefined || value === '' || ['--submission-id', '--checks', '--workflow', '--from'].includes(value)) usage();
         if (seenFlags.has(flag)) usage();
         seenFlags.add(flag);
         i++;
         if (flag === '--submission-id') submissionId = value;
         else if (flag === '--checks') checksFile = value;
         else if (flag === '--workflow') workflowSelector = value;
+        else if (flag === '--from') fromJob = value;
       } else if (flag === '--skip-before-run' && !seenFlags.has(flag)) {
         seenFlags.add(flag);
         skipBeforeRun = true;
@@ -262,6 +269,7 @@ try {
     if (checksFile) body.acceptance_checks = acceptanceChecks;
     if (workflowSelector) body.workflow = workflowSelector;
     if (skipBeforeRun) body.skip_before_run = true;
+    if (fromJob) body.from_job_id = fromJob;
     const accepted = await request('/v1/gui/jobs', {
       method: 'POST',
       idempotent: true,
@@ -280,8 +288,8 @@ try {
     if (await doctorCommand(args, { baseUrl, dataDir, request }) === false) usage();
   } else if (command === 'service') {
     if (await serviceCommand(args, { baseUrl, dataDir, request }) === false) usage();
-  } else if (command === 'install-skill') {
-    if (await installSkillCommand(args) === false) usage();
+  } else if (command === 'setup') {
+    if (await setupCommand(args, { dataDir }) === false) usage();
   } else if (command === 'personality') {
     if (await personalityCommand(args, { dataDir }) === false) usage();
   } else if (command === 'adapters' || command === 'models') {

@@ -105,7 +105,9 @@ export const App: React.FC = () => {
     || workflows[0]
     || null;
 
-  const activeJobData = jobs.find((job) => job.job_id === selectedJobId) || null;
+  const selectedJob = jobs.find((job) => job.job_id === selectedJobId) || null;
+  const activeJobData = selectedJob && !selectedJob.partial ? selectedJob : null;
+  const selectedIsPartial = selectedJob?.partial === true;
 
   const upsertJob = useCallback((job: Job) => {
     setJobs((current) => {
@@ -116,6 +118,17 @@ export const App: React.FC = () => {
       return next;
     });
   }, []);
+
+  // The run list holds summaries; load the full job when one is opened.
+  useEffect(() => {
+    if (!selectedJobId || !selectedIsPartial) return;
+    let cancelled = false;
+    fetch(`/v1/jobs/${encodeURIComponent(selectedJobId)}`)
+      .then((response) => (response.ok ? response.json() : null))
+      .then((job: Job | null) => { if (!cancelled && job?.job_id) upsertJob(job); })
+      .catch(() => { /* the live stream or the next selection retries */ });
+    return () => { cancelled = true; };
+  }, [selectedJobId, selectedIsPartial, upsertJob]);
 
   // Live job stream: pushes every job update, so the canvas animates without polling.
   useEffect(() => {

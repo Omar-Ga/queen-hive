@@ -15,21 +15,30 @@ queenctl cancel <job-id> --reason <text>
 ## Reading cheaply
 
 `wait --quiet` returns status, a summary of at most 600 characters, the
-target and job folder paths, and the final execution's evidence paths. Start
+target, record and workspace paths, and the final execution's evidence paths. Start
 there. A truncated summary is marked `result_truncated`; the complete report is
-in the job folder.
+in the job record folder.
 
-The job folder holds everything, as files you can read selectively:
+The job record folder (`job_dir`) holds Queen's files, which you can read selectively:
 
 ```
-<workspace_path>/snapshot/workflow.json                  frozen configuration
-<workspace_path>/snapshot/work-order.md
-<workspace_path>/executions/<execution-id>/prompt.md     what the worker was told
-<workspace_path>/executions/<execution-id>/result.md     its report
-<workspace_path>/executions/<execution-id>/handoff.md    what it passed on
-<workspace_path>/executions/<execution-id>/output/       its own evidence: checklists, probes, logs
-<workspace_path>/executions/<execution-id>/stderr.log    its CLI's error output
+<job_dir>/snapshot/workflow.json                  frozen configuration
+<job_dir>/snapshot/work-order.md
+<job_dir>/executions/<execution-id>/prompt.md     what the worker was told
+<job_dir>/executions/<execution-id>/result.md     its report
+<job_dir>/executions/<execution-id>/handoff.md    what it passed on
+<job_dir>/executions/<execution-id>/stderr.log    its CLI's error output
 ```
+
+The workers' shared workspace (`workspace_path`, `<target>/.queen/jobs/<job-id>/`)
+holds what they wrote for each other and for you: plans, findings, logs, and each
+execution's evidence in `outputs/<execution-id>/`. It is hidden from git. To
+build on an earlier run, submit with `--from <job-id>`: the new job's workers
+read that folder as a read-only reference. It piles up in the target; remove
+old ones with `queenctl jobs prune` (add `--dry-run` first to see the bytes it
+would free; `--older-than <days>` or `--job <id>` to choose). It also drops the
+job's stored transcripts; the result and handoffs stay. Run it only when the
+user asks.
 
 Read the final evaluator's report first. Open its checklist or probes only when
 a specific claim looks wrong or a requirement has no evidence. `git diff --stat`

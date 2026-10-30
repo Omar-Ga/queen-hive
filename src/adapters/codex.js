@@ -23,10 +23,6 @@ export function normalizeEffort(value) {
   return CODEX_EFFORTS.includes(normalized) ? normalized : null;
 }
 
-export function resolveCodexEffort(worker) {
-  return normalizeEffort(worker?.effort) || CODEX_DEFAULT_EFFORT;
-}
-
 export function codexMetadata() {
   return {
     id: 'codex',

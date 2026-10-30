@@ -348,7 +348,7 @@ export const WorkOrderView: React.FC<WorkOrderViewProps> = ({
               <code className="text-xs">{activeJobData.project_root}</code>
             </div>
 
-            {activeJobData.workspace_path && <div className="result-block"><h3>Shared job folder</h3><code className="text-xs">{activeJobData.workspace_path}</code></div>}
+            {activeJobData.workspace_path && <div className="result-block"><h3>Shared workspace</h3><code className="text-xs">{activeJobData.workspace_path}</code>{activeJobData.from_job_id && <p className="muted">Continues from job {activeJobData.from_job_id}</p>}</div>}
 
             </div>
             <div hidden={tab !== 'overview'} className="run-section">

@@ -72,7 +72,7 @@ export async function serviceCommand(args, { baseUrl, dataDir, request }) {
       return true;
     }
     if (!force) {
-      const running = ((await request('/v1/jobs')).jobs || []).filter((job) => job.status === 'running');
+      const running = ((await request('/v1/jobs?status=running')).jobs || []);
       if (running.length) throw new Error(`${running.length} job(s) are running (${running.map((job) => job.job_id).join(', ')}). Stopping would interrupt them; wait for them, or pass --force.`);
     }
     const receipt = await request('/v1/service/shutdown', { method: 'POST' });

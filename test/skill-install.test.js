@@ -25,7 +25,7 @@ async function fixture(t) {
     }
   };
   const dir = path.join(root, '.codex', 'skills');
-  return { root, dir, q, install: (...args) => q('install-skill', ...args) };
+  return { root, dir, q, install: (...args) => q('setup', ...args) };
 }
 
 test('copy installation is editable, isolated, and refreshed explicitly without changing shared skills', async (t) => {
@@ -33,16 +33,16 @@ test('copy installation is editable, isolated, and refreshed explicitly without 
   const otherDir = path.join(root, '.claude', 'skills');
   await mkdir(dir, { recursive: true });
   await mkdir(otherDir, { recursive: true });
-  assert.equal((await install()).code, 0);
+  assert.equal((await install('--yes')).code, 0);
   const source = await realpath(path.join(repoRoot, 'skills/queen'));
   const original = await readFile(path.join(source, 'SKILL.md'), 'utf8');
 
   const copied = await install('--dir', dir, '--copy');
   assert.equal(copied.code, 0);
   assert.deepEqual(copied.out.results.map((r) => [r.skill, r.status, r.mode]), [
-    ['queen', 'refreshed', 'copy'], ['queen-setup', 'refreshed', 'copy'],
+    ['queen', 'installed', 'copy'],
   ]);
-  for (const skill of ['queen', 'queen-setup']) {
+  for (const skill of ['queen']) {
     assert.equal((await lstat(path.join(dir, skill))).isSymbolicLink(), false);
     assert.equal((await lstat(path.join(dir, skill))).isDirectory(), true);
     const marker = JSON.parse(await readFile(path.join(dir, skill, SKILL_COPY_MARKER), 'utf8'));
@@ -61,26 +61,97 @@ test('copy installation is editable, isolated, and refreshed explicitly without 
     await readFile(path.join(source, 'references/monitoring.md'), 'utf8'));
 
   // The default linking command preserves an already-customized managed copy.
-  assert.equal((await install()).code, 0);
+  assert.equal((await install('--yes')).code, 0);
   assert.equal(await readFile(installed, 'utf8'), customized);
   const refreshed = await install('--dir', dir, '--copy');
   assert.equal(refreshed.code, 0);
   assert.ok(refreshed.out.results.every((r) => r.status === 'refreshed'));
   assert.equal(await readFile(installed, 'utf8'), original);
   await assert.rejects(lstat(path.join(dir, 'queen', 'local-only.md')), { code: 'ENOENT' });
-  assert.deepEqual((await readdir(dir)).sort(), ['queen', 'queen-setup']);
+  assert.deepEqual((await readdir(dir)).sort(), ['queen']);
   assert.equal(await readFile(path.join(otherDir, 'queen', 'SKILL.md'), 'utf8'), original);
 });
 
-test('copy mode requires an explicit directory and installs fresh copies there', async (t) => {
-  const { dir, install } = await fixture(t);
-  const missing = await install('--copy');
-  assert.equal(missing.code, 1);
-  assert.match(missing.stderr, /--copy requires --dir/);
-  await assert.rejects(lstat(dir), { code: 'ENOENT' });
-  const first = await install('--dir', dir, '--copy');
+test('copy mode installs fresh editable copies and records them', async (t) => {
+  const { root, install } = await fixture(t);
+  const first = await install('--harness', 'claude', '--copy');
   assert.equal(first.code, 0);
-  assert.ok(first.out.results.every((r) => r.status === 'installed' && r.mode === 'copy'));
+  assert.deepEqual(first.out.results.map((r) => [path.relative(root, r.dir), r.status, r.mode]), [['.claude/skills', 'installed', 'copy']]);
+  const record = JSON.parse(await readFile(path.join(root, 'state', 'installs.json'), 'utf8'));
+  assert.deepEqual(record.installs.map((item) => [path.relative(root, item.path), item.scope, item.mode, item.harnesses]), [['.claude/skills/queen', 'global', 'copy', ['claude']]]);
+});
+
+test('setup without a terminal needs a choice, and --detect changes nothing', async (t) => {
+  const { root, install } = await fixture(t);
+  await mkdir(path.join(root, '.claude'));
+  const asked = await install();
+  assert.equal(asked.code, 1);
+  assert.match(asked.out.note, /--harness/);
+  const detected = await install('--detect');
+  assert.equal(detected.code, 0);
+  assert.equal(detected.out.harnesses.find((h) => h.id === 'claude').detected, true);
+  assert.equal(detected.out.harnesses.find((h) => h.id === 'claude').folder, path.join(root, '.claude/skills'));
+  await assert.rejects(lstat(path.join(root, '.claude/skills')), { code: 'ENOENT' });
+  const unknown = await install('--harness', 'nope');
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.stderr, /Unknown harness: nope/);
+});
+
+test('harnesses that share a folder get one install, and the legacy Codex folder is not used', async (t) => {
+  const { root, install } = await fixture(t);
+  const result = await install('--harness', 'codex,opencode,gemini,claude');
+  assert.equal(result.code, 0);
+  assert.deepEqual(result.out.results.map((r) => path.relative(root, r.dir)).sort(), ['.agents/skills', '.claude/skills']);
+  const record = JSON.parse(await readFile(path.join(root, 'state', 'installs.json'), 'utf8'));
+  assert.deepEqual(record.installs.find((item) => item.path.includes('.agents')).harnesses, ['codex', 'opencode', 'gemini']);
+  await assert.rejects(lstat(path.join(root, '.codex')), { code: 'ENOENT' });
+});
+
+test('local scope installs editable copies into the project and keeps them out of git', async (t) => {
+  const { root, install } = await fixture(t);
+  const project = path.join(root, 'project');
+  await mkdir(project);
+  await run('git', ['init', '-q'], { cwd: project });
+  const result = await install('--harness', 'claude,codex,antigravity', '--scope', 'local', '--project', project);
+  assert.equal(result.code, 0);
+  assert.deepEqual(result.out.results.map((r) => [path.relative(project, r.dir), r.status, r.mode]).sort(),
+    [['.agents/skills', 'installed', 'copy'], ['.claude/skills', 'installed', 'copy']]);
+  assert.equal((await lstat(path.join(project, '.agents/skills/queen'))).isDirectory(), true);
+  assert.equal(JSON.parse(await readFile(path.join(project, '.claude/skills/queen', SKILL_COPY_MARKER), 'utf8')).skill, 'queen');
+  const exclude = await readFile(path.join(project, '.git/info/exclude'), 'utf8');
+  assert.match(exclude, /^\/\.claude\/skills\/queen$/m);
+  assert.match(exclude, /^\/\.agents\/skills\/queen$/m);
+  const status = (await run('git', ['status', '--porcelain'], { cwd: project })).stdout;
+  assert.equal(status, '');
+  await assert.rejects(lstat(path.join(root, '.agents')), { code: 'ENOENT' });
+
+  const nested = await install('--harness', 'claude', '--scope', 'local', '--project', root);
+  assert.equal(nested.code, 1);
+  assert.match(nested.stderr, /must not contain each other/);
+});
+
+test('uninstall removes only what Queen installed, including leftovers from older versions', async (t) => {
+  const { root, install } = await fixture(t);
+  const codexDir = path.join(root, '.codex', 'skills');
+  await mkdir(codexDir, { recursive: true });
+  await symlink(path.join(repoRoot, 'skills/queen'), path.join(codexDir, 'queen'));
+  await symlink(path.join(repoRoot, 'skills/queen-setup'), path.join(codexDir, 'queen-setup'));
+  await mkdir(path.join(codexDir, 'mine'));
+  assert.deepEqual((await run(process.execPath, [path.join(repoRoot, 'src/cli.js'), 'doctor'], { env: { ...process.env, HOME: root, QUEEN_DATA_DIR: path.join(root, 'state'), QUEEN_URL: 'http://127.0.0.1:0' } }).catch((e) => e)).stdout.includes('older version'), true);
+
+  const setup = await install('--harness', 'codex');
+  assert.equal(setup.code, 0);
+  assert.deepEqual(setup.out.removed.map((r) => [r.skill, r.status]).sort(), [['queen', 'removed'], ['queen-setup', 'removed']]);
+  await assert.rejects(lstat(path.join(codexDir, 'queen')), { code: 'ENOENT' });
+  await assert.rejects(lstat(path.join(codexDir, 'queen-setup')), { code: 'ENOENT' });
+  assert.equal((await lstat(path.join(codexDir, 'mine'))).isDirectory(), true);
+  assert.equal(await realpath(path.join(root, '.agents/skills/queen')), await realpath(path.join(repoRoot, 'skills/queen')));
+
+  const removed = await install('--uninstall');
+  assert.equal(removed.code, 0);
+  assert.deepEqual(removed.out.results.map((r) => path.relative(root, r.path)), ['.agents/skills/queen']);
+  await assert.rejects(lstat(path.join(root, '.agents/skills/queen')), { code: 'ENOENT' });
+  assert.deepEqual(JSON.parse(await readFile(path.join(root, 'state', 'installs.json'), 'utf8')).installs, []);
 });
 
 test('copy mode preserves unrelated directories and link targets, including with force', async (t) => {

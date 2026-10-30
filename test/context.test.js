@@ -55,10 +55,11 @@ test('resumed prompts supply new context with authoritative references rather th
 
 test('execution files are durable, owned separately and publish fixed outputs', async (t) => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'queen-context-'));
-  t.after(() => rm(dataDir, { recursive: true, force: true }));
-  const first = await prepareExecutionContext({ dataDir, jobId: 'job1', executionId: 'run1', worker, workOrder: 'Unchanged brief',
+  const projectRoot = await mkdtemp(path.join(os.tmpdir(), 'queen-context-project-'));
+  t.after(() => Promise.all([rm(dataDir, { recursive: true, force: true }), rm(projectRoot, { recursive: true, force: true })]));
+  const first = await prepareExecutionContext({ dataDir, projectRoot, jobId: 'job1', executionId: 'run1', worker, workOrder: 'Unchanged brief',
     inputs: [{ execution_id: 'plan1', path: '/plan/handoff.md', handoff: 'Only in prompt' }] });
-  const second = await prepareExecutionContext({ dataDir, jobId: 'job1', executionId: 'run2', worker, workOrder: 'Different provided text', resumed: true });
+  const second = await prepareExecutionContext({ dataDir, projectRoot, jobId: 'job1', executionId: 'run2', worker, workOrder: 'Different provided text', resumed: true });
   assert.equal(await readFile(first.paths.work_order, 'utf8'), 'Unchanged brief');
   assert.notEqual(first.paths.output, second.paths.output);
   assert.equal(first.env.QUEEN_EXECUTION_ID, 'run1');
@@ -68,9 +69,9 @@ test('execution files are durable, owned separately and publish fixed outputs', 
   assert.equal(context.inputs[0].handoff, undefined);
   assert.equal((await stat(first.paths.output)).mode & 0o777, 0o700);
   assert.equal((await stat(first.paths.prompt)).mode & 0o777, 0o600);
-  await publishExecutionOutputs({ dataDir, jobId: 'job1', executionId: 'run1', result: 'Verified result', handoff: 'Published handoff' });
+  await publishExecutionOutputs({ dataDir, projectRoot, jobId: 'job1', executionId: 'run1', result: 'Verified result', handoff: 'Published handoff' });
   assert.equal(await readFile(first.paths.result, 'utf8'), 'Verified result');
   assert.equal(await readFile(first.paths.handoff, 'utf8'), 'Published handoff');
   await assert.rejects(readFile(second.paths.result), /ENOENT/);
-  assert.throws(() => executionPaths({ dataDir, jobId: '../bad', executionId: 'run1' }), /Invalid/);
+  assert.throws(() => executionPaths({ dataDir, projectRoot, jobId: '../bad', executionId: 'run1' }), /Invalid/);
 });

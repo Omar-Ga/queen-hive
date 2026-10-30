@@ -33,4 +33,4 @@ Keep facts and suggestions apart. If the work order rests on something that is n
 
 <!-- handoff -->
 
-Hand off the brief itself. If it is long, save the full brief in your output folder and hand off sections 1, 3 and 6 with the path to the rest.
+Hand off the brief itself. If it is long, save the full brief in the shared workspace and hand off sections 1, 3 and 6 with the path to the rest.

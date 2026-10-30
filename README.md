@@ -6,17 +6,17 @@ This app runs saved worker workflows against a per-submission target directory, 
 
 ## Quick start
 
-The easiest way: ask your AI agent (Claude Code, Codex, or any agent with a terminal) to *"set up Queen by following https://github.com/Omar-Ga/queen-hive/blob/main/skills/queen-setup/SKILL.md"*. It installs everything, checks your worker CLIs and builds a first workflow with you.
-
-By hand (Node 22.13+ and Git):
+Requires Node 22.13+ and Git. An AI agent with a terminal can do this for you: ask it to clone the repository and run the commands below.
 
 ```sh
 git clone https://github.com/Omar-Ga/queen-hive.git && cd queen-hive
 npm install && npm run build && npm link
-queenctl install-skill      # Queen skills for Claude Code, Codex, Antigravity, OpenCode
+queenctl setup              # pick your agents; installs the Queen skill where each one loads it
 queenctl service start      # background service + canvas at http://127.0.0.1:4174
 queenctl doctor             # what is missing, with a fix for each
 ```
+
+`queenctl setup` detects Claude Code, Codex, OpenCode, Antigravity, Gemini CLI, Cursor, Copilot, Roo Code and Cline, asks which you use, and whether to install globally (every project) or locally (this project only). Without a terminal, pass the answers as flags: `queenctl setup --yes` (the detected agents, globally), `--harness codex,claude`, `--scope local`, or `--detect` to only look. If `npm link` lacks permission, use `node src/cli.js` in place of `queenctl`.
 
 Sign in to at least one worker CLI (`codex login`, `opencode auth login`, `claude auth login`, or run `agy` once), then ask your agent to delegate work to Queen, or open the canvas and pick **New workflow** to start from a template.
 
@@ -42,8 +42,8 @@ Run `queenctl submit` from the intended project directory. It resolves and sends
 
 ## Queen skill vs worker skills
 
-- The Queen skill at `skills/queen/` (skill name `queen`) is a portable profile for an external AI with terminal access: it talks with the user, builds and edits workflows, writes work orders, runs jobs and reports results. Install it with `queenctl install-skill`: it links the skill as `queen` into the skills folder of every agent home it finds (`~/.claude/skills`, `~/.codex/skills`, `~/.agents/skills` which OpenCode and most other agents read, and Antigravity's `~/.gemini/config/skills`; Claude Code and Antigravity read only their own folder), or into each `--dir <skills folder>` you give. Running it again is safe; an unrelated link is left alone unless you pass `--force`, and unrelated directories are never replaced.
-- Setup uses `queenctl install-skill --dir <this harness's dedicated skills folder> --copy` to create editable copies, then the setup agent rewrites its installed Queen waiting instructions using its actual native process-wait tools. Harnesses without a suitable tool retain the quiet CLI fallback. Copies carry `.queen-install.json` with their `source_root` for repository discovery and `doctor` recognition. Running `--copy` again refreshes managed copies, replacing local edits before setup reapplies customization. Ordinary installation preserves customized copies, and setup leaves other harnesses' copies untouched. Restart the agent to load the edited instructions.
+- The Queen skill at `skills/queen/` (skill name `queen`) is a portable profile for an external AI with terminal access: it talks with the user, builds and edits workflows, writes work orders, runs jobs and reports results. Install it with `queenctl setup`. Each agent loads skills from its own folders, so setup writes to the right one: `~/.claude/skills` for Claude Code, `~/.agents/skills` for Codex, OpenCode, Gemini CLI, Cursor, Copilot, Roo Code and other agents that read it (one install serves them all), `~/.gemini/config/skills` for Antigravity, `~/.cline/skills` for Cline. `--scope local` installs into the current project instead (`.claude/skills`, `.agents/skills`, `.cline/skills`) as an editable copy hidden from git through `.git/info/exclude`. Running it again is safe: an entry that is not Queen's is left alone unless you pass `--force`, and unrelated directories are never replaced. Installs are recorded in `QUEEN_DATA_DIR/installs.json`; `queenctl setup --uninstall` removes only what Queen installed.
+- `--copy` installs an editable managed copy instead of a link (the default for `--scope local`); copies carry `.queen-install.json` with their `source_root` for repository discovery and `doctor` recognition, and running `--copy` again refreshes them, replacing local edits. Ordinary linking preserves customized copies. The queen skill's waiting section (between the `queen-wait` markers) is portable; edit an installed copy to use your harness's native process-wait tool. Most agents list new skills immediately; restart one that does not show `queen`.
 - The Queen's behaviour comes from a personality. `default` talks things through and leaves decisions to you; `autopilot` plans, picks or builds a workflow, runs it, verifies and reruns on its own. `queenctl personality list | show [<id>] | use <id>` lists, prints and switches them; the choice is stored in `QUEEN_DATA_DIR/personality` and lasts across conversations. Your own personalities go in `QUEEN_DATA_DIR/personalities/<id>.md` and replace a shipped one with the same ID. Ask the Queen to create one and it reads `references/personalities.md` to do so. The UI's top bar shows the active personality with an autopilot switch and a picker (`GET /v1/personalities`, `PUT /v1/personality`); a change applies from the Queen's next conversation.
 - Worker skills are separate: user-supplied folders imported through the UI into the warehouse at `QUEEN_DATA_DIR/warehouse/skills/`, assigned per worker, snapshotted per job, and read on demand by workers. See the canvas skill import and assignment controls.
 
@@ -109,7 +109,7 @@ The loop's source worker evaluates the criteria and explicitly requests `repeat`
 
 Workers receive the enabled immediate predecessor and explicitly selected **additional context sources**. For example, select the planner for a reviewer that must compare its specifications with the coder's result. Each invocation pins the exact source executions, avoiding stale outputs from previous passes.
 
-Every job has a durable shared workspace under `QUEEN_DATA_DIR/jobs/<job-id>`:
+Every job has two folders. **Queen's record** lives in `QUEEN_DATA_DIR/jobs/<job-id>`, out of the workers' way:
 
 ```text
 snapshot/work-order.md
@@ -118,12 +118,13 @@ snapshot/workers/...
 snapshot/skills/...
 executions/<execution-id>/prompt.md
 executions/<execution-id>/context.json
-executions/<execution-id>/output/
 executions/<execution-id>/result.md
 executions/<execution-id>/handoff.md
 ```
 
-Workers learn its location through `QUEEN_JOB_DIR` and receive their own `QUEEN_OUTPUT_DIR`. Backend-published handoffs provide context; supporting evidence belongs in the execution's output directory. Short handoffs are inline; long ones include an excerpt and explicit full-file instructions. File existence never schedules work. Directory ownership is prompt-level under the unrestricted worker sandbox.
+The **shared workspace** is a scratch folder inside the project the job works on, `<project>/.queen/jobs/<job-id>/`, which every worker of the job reads and writes. Workers use it for plans, findings, test logs and anything a later worker or you need that does not belong in the project itself. `.queen/` hides itself from git with its own `.gitignore` (so it works in non-git projects too) and is not part of the deliverable. Each worker is told its location (`QUEEN_WORKSPACE_DIR`) and receives a listing of the current files with who last wrote each; its own evidence goes in `outputs/<execution-id>/` inside it (`QUEEN_OUTPUT_DIR`). `QUEEN_JOB_DIR` points at Queen's record, which holds the work order, skills and handoffs. Backend-published handoffs stay the control signal; short handoffs are inline, long ones include an excerpt and explicit full-file instructions. File existence never schedules work. Workspace ownership is prompt-level under the unrestricted worker sandbox.
+
+Continue from an earlier run with `queenctl submit <work-order.md> --from <job-id>`: the new job gets its own fresh workspace and its workers are told to read the earlier job's folder as a read-only reference. The earlier folder must still exist. Old runs pile up, so clean them with `queenctl jobs prune` (finished jobs older than 7 days in the current project; `--older-than <days>`, `--job <id>`, `--all-projects`, `--dry-run`, which also reports the bytes it would free). It removes a job's workspace and stored transcripts and keeps its result, handoffs and prompts. It never touches unfinished jobs or a workspace a queued or running job continues from, and removes `.queen/` once it is empty. Set `QUEEN_RETENTION_DAYS=<n>` to have the service do this by itself for jobs older than `n` days.
 
 ## Worker completion
 
@@ -131,7 +132,7 @@ Workers submit a report through the CLI; their final chat message can be ordinar
 
 ```sh
 queenctl handoff "Changed files, verification, and guidance for the next worker"
-queenctl complete "Final summary; evidence at the execution output path"
+queenctl complete "Final summary; evidence in the shared workspace"
 queenctl complete -f "$QUEEN_OUTPUT_DIR/report.md"
 queenctl complete --blocked "Why the work cannot continue"
 # Loop evaluator: choose one decision.
@@ -139,7 +140,7 @@ queenctl handoff "Observed defect, expected behavior, and reproduction"
 queenctl loop complete -f "$QUEEN_OUTPUT_DIR/review.md"
 ```
 
-The CLI builds the structured payload using the injected job, node, and execution IDs. Reports are limited to 20,000 characters; keep larger evidence in the execution output directory and reference its paths. A handoff completes an ordinary worker and forwards its report; an evaluator handoff requests repair. Loop completion also supplies the handoff for any following worker. Generic completion cannot bypass an evaluator's decision.
+The CLI builds the structured payload using the injected job, node, and execution IDs. Reports are limited to 20,000 characters; keep larger evidence in the workspace (your `QUEEN_OUTPUT_DIR`) and reference its paths. A handoff completes an ordinary worker and forwards its report; an evaluator handoff requests repair. Loop completion also supplies the handoff for any following worker. Generic completion cannot bypass an evaluator's decision.
 
 Accepted controls are staged until the native worker process succeeds. Provider errors, cancellation, timeout, blocked results, missing required sessions, and conflicting decisions still prevent advancement. Identical control retries are idempotent; stale execution controls are rejected. CLI reports are authoritative, so no second JSON response is needed. Legacy structured worker results remain supported when no CLI report was submitted; after-run workers retain their structured-result contract.
 
@@ -180,7 +181,7 @@ Templates carry no model. A workflow with a worker that has no model is saved as
 
 CLI reads and idempotent submissions/control commands retry transient network failures with bounded requests. Receipt validation prevents ambiguous responses from being reported as acceptance. Monitoring exhaustion reports the same job ID and uncertainty; it does not stop the service or submit another job. Resume monitoring with `queenctl wait <job-id>`.
 
-Use `queenctl wait <job-id> --quiet` to suppress progress messages while waiting and receive a compact terminal JSON receipt: status, a summary limited to 2,000 characters, app/shared workspace paths, and final execution evidence paths. Full reports remain in the job folder. Monitoring errors remain visible and failed jobs exit nonzero. Ordinary `wait` and `status` retain full JSON details; use `execution` for exact prompts and pass reports. The service stores the result; the Queen reads it through these commands.
+Use `queenctl wait <job-id> --quiet` to suppress progress messages while waiting and receive a compact terminal JSON receipt: status, a summary limited to 2,000 characters, job record and shared workspace paths, and final execution evidence paths. Full reports remain in the job folder. Monitoring errors remain visible and failed jobs exit nonzero. Ordinary `wait` and `status` retain full JSON details; use `execution` for exact prompts and pass reports. The service stores the result; the Queen reads it through these commands.
 
 ## Checks
 

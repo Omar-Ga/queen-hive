@@ -1,21 +1,26 @@
 import path from 'node:path';
 import { mkdir, writeFile, rename } from 'node:fs/promises';
+import { ensureWorkspace, referenceWorkspace, refreshWorkspaceIndex, workspaceOutputPath, workspacePath, workspaceSection } from './workspace.js';
 
 const HANDOFF_INLINE_LIMIT = 2_000;
 const DEFAULT_HANDOFF = 'Provide a handoff summary of the work done: what you completed and verified, key decisions and file paths, and anything the next worker needs to know. Keep it concise.';
 
-export function executionPaths({ dataDir, jobId, executionId }) {
+// `job_dir` is Queen's record of the job (data directory). `workspace` is the
+// workers' shared scratch folder inside the project and `output` the
+// execution's evidence folder inside it.
+export function executionPaths({ dataDir, jobId, executionId, projectRoot }) {
   for (const value of [jobId, executionId]) {
     if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(value)) throw new Error('Invalid job or execution ID.');
   }
-  const workspace = path.join(dataDir, 'jobs', jobId);
-  const execution = path.join(workspace, 'executions', executionId);
+  const jobDir = path.join(dataDir, 'jobs', jobId);
+  const execution = path.join(jobDir, 'executions', executionId);
   return {
-    workspace, execution,
-    work_order: path.join(workspace, 'snapshot', 'work-order.md'),
+    job_dir: jobDir, execution,
+    workspace: workspacePath(projectRoot, jobId),
+    work_order: path.join(jobDir, 'snapshot', 'work-order.md'),
     prompt: path.join(execution, 'prompt.md'),
     context: path.join(execution, 'context.json'),
-    output: path.join(execution, 'output'),
+    output: workspaceOutputPath(projectRoot, jobId, executionId),
     result: path.join(execution, 'result.md'),
     handoff: path.join(execution, 'handoff.md'),
     stderr: path.join(execution, 'stderr.log'),
@@ -23,12 +28,15 @@ export function executionPaths({ dataDir, jobId, executionId }) {
 }
 
 export function buildWorkerPrompt({ worker, workOrder = '', workOrderPath, jobId, executionId,
-  workspacePath, outputDir, inputs = [], loop = null, position, totalWorkers, nextWorkerName,
+  jobDir, workspace = null, inputs = [], loop = null, position, totalWorkers, nextWorkerName,
   resumed = false, preview = false, workerManifestPath }) {
   const parts = [];
   if (!resumed) parts.push(worker.instructions || '');
   else parts.push(`Continue your existing session for this job. Read the unchanged original work order at ${workOrderPath}. Your frozen worker instructions are at ${workerManifestPath || '[frozen worker manifest path]'}. Apply those instructions to this execution.`);
-  parts.push(`## Execution context\n\nJob: ${jobId || '[job ID]'}\nExecution: ${executionId || '[execution ID]'}\nWorker: ${worker.name} (${worker.id})\nPosition: ${position ?? '[chain position]'} of ${totalWorkers ?? '[worker count]'}\nRecipient: ${nextWorkerName || 'Queen / final review'}\nShared job folder: ${workspacePath || '[shared job folder]'}\nYour writable evidence folder: ${outputDir || '[execution output folder]'}\nWrite supporting evidence only in your own output folder; do not overwrite another execution or backend-owned context, prompt, result, or handoff files. Mention needed evidence paths in your handoff. Files do not trigger execution.`);
+  // Without a real workspace (previews) the section shows placeholders.
+  const shown = workspace || { dir: '[project]/.queen/jobs/[job ID]', output: '[project]/.queen/jobs/[job ID]/outputs/[execution ID]', files: null };
+  parts.push(`## Execution context\n\nJob: ${jobId || '[job ID]'}\nExecution: ${executionId || '[execution ID]'}\nWorker: ${worker.name} (${worker.id})\nPosition: ${position ?? '[chain position]'} of ${totalWorkers ?? '[worker count]'}\nRecipient: ${nextWorkerName || 'Queen / final review'}\nQueen's record of this job (read only; snapshots, handoffs): ${jobDir || '[job record folder]'}`);
+  parts.push(workspaceSection(shown));
   if (!resumed && Array.isArray(worker.skills) && worker.skills.length) {
     parts.push('## Assigned skills\n\nBefore starting the task, read the SKILL.md file of every skill assigned to you at the paths below. Then apply only the skills that are relevant to the work order, including supporting files they reference. Skill bodies are not reproduced here.\n\n' + worker.skills.map((skill) => {
       const s = typeof skill === 'string' ? { id: skill } : skill;
@@ -59,9 +67,9 @@ export function buildWorkerPrompt({ worker, workOrder = '', workOrderPath, jobId
 
 // The before-run position supplies a mechanism, never a task or judging policy.
 export function buildBeforeRunPrompt({ worker, workOrder = '', workOrderPath, jobId, executionId,
-  workspacePath, outputDir, projectRoot, workflowPath, serviceUrl }) {
+  jobDir, workspace = null, outputDir, projectRoot, workflowPath, serviceUrl }) {
   const parts = [worker.instructions || '',
-    `## Execution context\n\nPosition: before-run (before the configured workflow starts).\nJob: ${jobId || '[job ID]'}\nExecution: ${executionId || '[execution ID]'}\nAgent: ${worker.name} (${worker.id})\nWorking directory: ${projectRoot || '[target directory]'}\nShared job folder: ${workspacePath || '[job folder]'}\nExecution output folder: ${outputDir || '[execution output folder]'}\nFrozen workflow configuration: ${workflowPath || '[snapshot/workflow.json]'}\nOriginal work order file: ${workOrderPath || '[snapshot/work-order.md]'}\nCLI connection: QUEEN_URL=${serviceUrl || '[service URL]'}; authentication is supplied through QUEEN_TOKEN.\nCLI scope is supplied through QUEEN_JOB_ID, QUEEN_NODE_ID, and QUEEN_EXECUTION_ID.`,
+    `## Execution context\n\nPosition: before-run (before the configured workflow starts).\nJob: ${jobId || '[job ID]'}\nExecution: ${executionId || '[execution ID]'}\nAgent: ${worker.name} (${worker.id})\nWorking directory: ${projectRoot || '[target directory]'}\nQueen's record of this job: ${jobDir || '[job record folder]'}\nShared workspace folder: ${workspace?.dir || '[shared workspace folder]'}${workspace?.reference ? `\nEarlier run's workspace (read only): ${workspace.reference.dir}` : ''}\nExecution output folder: ${outputDir || '[execution output folder]'}\nFrozen workflow configuration: ${workflowPath || '[snapshot/workflow.json]'}\nOriginal work order file: ${workOrderPath || '[snapshot/work-order.md]'}\nCLI connection: QUEEN_URL=${serviceUrl || '[service URL]'}; authentication is supplied through QUEEN_TOKEN.\nCLI scope is supplied through QUEEN_JOB_ID, QUEEN_NODE_ID, and QUEEN_EXECUTION_ID.`,
     `## Original work order\n\n${workOrder}`];
   if (worker.skills?.length) parts.push('## Assigned skills\n\n' + worker.skills.map(skill => {
     const s = typeof skill === 'string' ? { id: skill } : skill;
@@ -82,27 +90,34 @@ async function writeOwned(file, text) {
 export async function prepareExecutionContext(options) {
   const paths = executionPaths(options);
   await mkdir(path.dirname(paths.work_order), { recursive: true, mode: 0o700 });
-  await mkdir(paths.output, { recursive: true, mode: 0o700 });
+  await mkdir(paths.execution, { recursive: true, mode: 0o700 });
+  const { dir, output } = await ensureWorkspace(options.projectRoot, options.jobId, options.executionId);
+  const { files, truncated } = await refreshWorkspaceIndex({ dataDir: options.dataDir, projectRoot: options.projectRoot, jobId: options.jobId,
+    current: { executionId: options.executionId, workerName: options.worker.name } });
+  const reference = options.reference
+    ? await referenceWorkspace({ dataDir: options.dataDir, projectRoot: options.reference.projectRoot, jobId: options.reference.jobId }) : null;
+  const workspace = { dir, output, files, truncated, reference };
   // Submission writes the canonical brief; exclusive creation also supports legacy jobs.
   try { await writeFile(paths.work_order, options.workOrder || '', { mode: 0o600, flag: 'wx' }); }
   catch (error) { if (error.code !== 'EEXIST') throw error; }
   const buildPrompt = options.placement === 'before-run' ? buildBeforeRunPrompt : buildWorkerPrompt;
   const prompt = buildPrompt({ ...options, workOrderPath: paths.work_order,
-    workflowPath: path.join(paths.workspace, 'snapshot', 'workflow.json'),
-    workspacePath: paths.workspace, outputDir: paths.output,
-    workerManifestPath: path.join(paths.workspace, 'snapshot', 'workers', options.worker.id, 'manifest.json') });
+    workflowPath: path.join(paths.job_dir, 'snapshot', 'workflow.json'),
+    jobDir: paths.job_dir, workspace, outputDir: paths.output,
+    workerManifestPath: path.join(paths.job_dir, 'snapshot', 'workers', options.worker.id, 'manifest.json') });
   const inputs = options.inputs || [];
   await writeOwned(paths.prompt, prompt);
   await writeOwned(paths.context, JSON.stringify({ execution_id: options.executionId, node_id: options.worker.id,
     placement: options.placement || 'chain',
     inputs: inputs.map(({ handoff, ...reference }) => reference), loop: options.loop || null,
     resumed: Boolean(options.resumed), paths }, null, 2));
-  return { prompt, paths, inputs, env: { QUEEN_JOB_DIR: paths.workspace,
+  return { prompt, paths, inputs, env: { QUEEN_JOB_DIR: paths.job_dir,
+    QUEEN_WORKSPACE_DIR: workspace.dir,
     QUEEN_EXECUTION_ID: options.executionId, QUEEN_OUTPUT_DIR: paths.output } };
 }
 
-export async function publishExecutionOutputs({ dataDir, jobId, executionId, result, handoff }) {
-  const paths = executionPaths({ dataDir, jobId, executionId });
+export async function publishExecutionOutputs({ dataDir, jobId, executionId, projectRoot, result, handoff }) {
+  const paths = executionPaths({ dataDir, jobId, executionId, projectRoot });
   if (typeof result !== 'string' || !result.trim()) throw new Error('Cannot publish an empty worker result.');
   await mkdir(paths.execution, { recursive: true, mode: 0o700 });
   await writeOwned(paths.result, result);
