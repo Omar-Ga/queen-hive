@@ -136,39 +136,6 @@ export interface AcceptanceResult {
   baseline_captured: boolean;
 }
 
-export interface RunSummaryNode {
-  id: string;
-  name: string;
-  adapter: string;
-  model: string;
-  status: string;
-  started_at: string | null;
-  finished_at: string | null;
-  duration_ms: number | null;
-  error_category: string | null;
-  exit?: NodeExit | null;
-  handoff_present: boolean;
-}
-
-export interface RunSummary {
-  job_id: string;
-  submission_id: string;
-  project_root: string;
-  status: string;
-  activity: string;
-  queue_ms: number | null;
-  queue_position?: number | null;
-  wait_reason?: string | null;
-  created_at: string;
-  updated_at: string;
-  error: string | null;
-  error_category: string | null;
-  nodes: RunSummaryNode[];
-  last_event_seq: number | null;
-  acceptance_status: string;
-  acceptance_results: AcceptanceResult[] | null;
-}
-
 export interface DispatcherSnapshot {
   max_active_jobs: number;
   active_jobs: string[];

@@ -436,10 +436,6 @@ function normalizeWorkflowNameKey(name) {
   return String(name).trim().toLowerCase();
 }
 
-function sanitizeId(id) {
-  return String(id).replace(/[^a-zA-Z0-9_-]/g, '_');
-}
-
 function readWorkflowsCollection() {
   const row = setting.get('workflows');
   if (!row) return null;
@@ -782,19 +778,6 @@ function getAfterRunCounter(workflowId, projectRoot) {
   }
 }
 
-function getAfterRunStates(workflowId, projectRoot) {
-  try {
-    return db.prepare('SELECT * FROM after_run_state WHERE workflow_id = ? AND project_root = ?').all(workflowId, projectRoot);
-  } catch {
-    return [];
-  }
-}
-
-function isAfterRunDue({ count, baseline, lastSuccess, interval }) {
-  const cursor = Math.max(baseline, lastSuccess ?? baseline);
-  return (count - cursor) >= interval;
-}
-
 // On workflow save, only new IDs or interval changes reset baselines across
 // every known project for that workflow. Renames, reorders, and other config
 // edits preserve progress by design.
@@ -990,7 +973,6 @@ const EVENT_MILESTONE_TYPES = new Set([
 ]);
 const MAX_EVENT_PAYLOAD_CHARS = 2_000;
 const MAX_ACTIVITY_CHARS = 300;
-const MAX_DIAGNOSTIC_CHARS = 500;
 // Ephemeral (non-milestone) events per job; oldest beyond the cap are dropped.
 const MAX_EPHEMERAL_EVENTS_PER_JOB = 200;
 const MAX_DIAGNOSTIC_EVENTS_PER_NODE = 50;
@@ -1455,10 +1437,6 @@ function describeDispatcher() {
       return { job_id: row.job_id, position: index + 1, project_root: root, wait_reason: waitReason };
     }),
   };
-}
-
-function isJobReserved(jobId) {
-  return activeJobs.has(jobId);
 }
 
 function broadcastQueuedJobs() {
@@ -2465,7 +2443,6 @@ const MAX_CONFIG_CHARS = 10_000;
 const MAX_VERIFICATION_COMMAND_ARGS = 50;
 const MAX_VERIFICATION_COMMAND_ARG_LENGTH = 500;
 const MAX_VERIFICATION_TIMEOUT_MS = 300_000; // 5 minutes
-const MAX_BASELINE_FILES = 500;
 const MAX_BASELINE_BYTES = 2 * 1024 * 1024; // 2 MB
 
 function validateAcceptanceChecks(checks) {
