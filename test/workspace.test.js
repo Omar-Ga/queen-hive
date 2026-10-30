@@ -35,12 +35,12 @@ test('the workspace lives inside the project and hides itself from git', { skip:
 test('files are attributed to the execution that ran since the previous look', async t => {
   const project = await tmp(t); const dataDir = await tmp(t);
   const { dir } = await ensureWorkspace(project, 'job1', 'run1');
-  assert.deepEqual(await refreshWorkspaceIndex({ dataDir, projectRoot: project, jobId: 'job1', current: { executionId: 'run1', workerName: 'Planner' } }), {});
+  assert.deepEqual((await refreshWorkspaceIndex({ dataDir, projectRoot: project, jobId: 'job1', current: { executionId: 'run1', workerName: 'Planner' } })).files, {});
   await writeFile(path.join(dir, 'plan.md'), 'the plan');
-  const second = await refreshWorkspaceIndex({ dataDir, projectRoot: project, jobId: 'job1', current: { executionId: 'run2', workerName: 'Coder' } });
+  const second = (await refreshWorkspaceIndex({ dataDir, projectRoot: project, jobId: 'job1', current: { executionId: 'run2', workerName: 'Coder' } })).files;
   assert.equal(second['plan.md'].worker, 'Planner');
   await writeFile(path.join(dir, 'log.txt'), 'x'.repeat(2048));
-  const third = await refreshWorkspaceIndex({ dataDir, projectRoot: project, jobId: 'job1', current: { executionId: 'run3', workerName: 'Reviewer' } });
+  const third = (await refreshWorkspaceIndex({ dataDir, projectRoot: project, jobId: 'job1', current: { executionId: 'run3', workerName: 'Reviewer' } })).files;
   assert.equal(third['plan.md'].worker, 'Planner', 'an untouched file keeps its writer');
   assert.equal(third['log.txt'].worker, 'Coder');
   const listing = formatListing(third);
@@ -49,6 +49,17 @@ test('files are attributed to the execution that ran since the previous look', a
   assert.equal(formatListing({}), '(empty)');
   const many = Object.fromEntries(Array.from({ length: 45 }, (_, i) => [`f${String(i).padStart(2, '0')}.md`, { size: 1 }]));
   assert.match(formatListing(many), /and 5 more/);
+});
+
+test('a huge workspace is scanned only up to a limit and says so', async t => {
+  const project = await tmp(t); const dataDir = await tmp(t);
+  const { dir } = await ensureWorkspace(project, 'job1', 'run1');
+  await mkdir(path.join(dir, 'deep', 'er'), { recursive: true });
+  await writeFile(path.join(dir, 'top.md'), 'shallow files are listed first');
+  await Promise.all(Array.from({ length: 2100 }, (_, i) => writeFile(path.join(dir, 'deep', 'er', `f${i}.txt`), 'x')));
+  const { files, truncated } = await refreshWorkspaceIndex({ dataDir, projectRoot: project, jobId: 'job1', current: { executionId: 'run1', workerName: 'Coder' } });
+  assert.equal(truncated, true); assert.equal(Object.keys(files).length, 2000); assert.ok(files['top.md']);
+  assert.match(formatListing(files, { truncated }), /more than 2000 files; the rest are not listed/);
 });
 
 test('removing the last workspace removes .queen itself', async t => {
@@ -142,7 +153,7 @@ async function fixture(t) {
   assert.equal(saved.response.status, 201, JSON.stringify(saved.body));
   const submit = async (extra = {}) => request('/v1/gui/jobs', post({ work_order: 'TASK', submission_id: crypto.randomUUID(), workflow_id: saved.body.workflow.id, ...extra }));
   const calls = async () => (await readFile(path.join(root, 'capture/calls.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
-  return { root, target: path.join(root, 'target'), request, cli, until, submit, calls };
+  return { root, target: path.join(root, 'target'), request, cli, until, submit, calls, logs: () => logs };
 }
 
 test('a job shares one workspace inside the project; a later job reads it with --from; prune removes it', { skip: !gitAvailable }, async t => {
@@ -225,6 +236,7 @@ test('a job shares one workspace inside the project; a later job reads it with -
   assert.deepEqual(await readdir(fx.target), ['.git'], '.queen is removed with its last workspace');
   assert.equal((await fx.request('/v1/workspaces/prune', post({ job_id: 'nope' }))).response.status, 404);
   assert.equal((await fx.cli(['jobs', 'prune', '--older-than', 'soon'])).code, 1);
+  assert.doesNotMatch(fx.logs(), /Could not shrink|Retention cleanup failed/, 'pruning shrinks the database without errors');
   // The CLI forwards --from.
   await writeFile(path.join(fx.root, 'order.md'), 'TASK');
   const refused = await fx.cli(['submit', path.join(fx.root, 'order.md'), '--from', 'no-such-job']);

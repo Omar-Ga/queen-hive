@@ -662,6 +662,11 @@ test('a job row from before workflows stays readable', async (t) => {
   for (let i = 0; i < 100; i++) { queued = (await fx.request('/v1/jobs/legacy-queued')).body; if (queued.status !== 'queued') break; await new Promise((r) => setTimeout(r, 30)); }
   assert.equal(queued.status, 'failed');
   assert.match(queued.error, /predates workflows/);
+  // Schema migrations are counted in user_version, so each runs once.
+  const check = new DatabaseSync(path.join(root, 'state', 'queen.sqlite'), { readOnly: true });
+  assert.equal(check.prepare('PRAGMA user_version').get().user_version, 1);
+  assert.ok(check.prepare('PRAGMA table_info(jobs)').all().some((column) => column.name === 'pruned_at'), 'old databases catch up');
+  check.close();
 });
 
 test('queenctl submit returns an acceptance receipt without waiting while wait returns the terminal result', async (t) => {

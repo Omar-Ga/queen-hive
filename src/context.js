@@ -92,11 +92,11 @@ export async function prepareExecutionContext(options) {
   await mkdir(path.dirname(paths.work_order), { recursive: true, mode: 0o700 });
   await mkdir(paths.execution, { recursive: true, mode: 0o700 });
   const { dir, output } = await ensureWorkspace(options.projectRoot, options.jobId, options.executionId);
-  const files = await refreshWorkspaceIndex({ dataDir: options.dataDir, projectRoot: options.projectRoot, jobId: options.jobId,
+  const { files, truncated } = await refreshWorkspaceIndex({ dataDir: options.dataDir, projectRoot: options.projectRoot, jobId: options.jobId,
     current: { executionId: options.executionId, workerName: options.worker.name } });
   const reference = options.reference
     ? await referenceWorkspace({ dataDir: options.dataDir, projectRoot: options.reference.projectRoot, jobId: options.reference.jobId }) : null;
-  const workspace = { dir, output, files, reference };
+  const workspace = { dir, output, files, truncated, reference };
   // Submission writes the canonical brief; exclusive creation also supports legacy jobs.
   try { await writeFile(paths.work_order, options.workOrder || '', { mode: 0o600, flag: 'wx' }); }
   catch (error) { if (error.code !== 'EEXIST') throw error; }

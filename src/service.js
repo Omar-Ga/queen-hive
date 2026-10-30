@@ -93,6 +93,7 @@ async function pruneJobs({ olderThanDays, jobId, projectRoot: onlyRoot = null, d
   const referenced = new Set(rows.filter((row) => !isTerminalStatus(row.status) && row.from_job_id).map((row) => row.from_job_id));
   const cutoff = Date.now() - olderThanDays * 86_400_000;
   const removed = []; const skipped = [];
+  let deletedRows = 0;
   for (const row of rows) {
     if (jobId !== undefined && row.job_id !== jobId) continue;
     const root = row.project_root || canonicalProjectRoot;
@@ -116,10 +117,15 @@ async function pruneJobs({ olderThanDays, jobId, projectRoot: onlyRoot = null, d
     if (!dryRun) {
       if (hasWorkspace && !keepWorkspace) await removeWorkspace(root, row.job_id);
       for (const folder of evidence) await rm(folder, { recursive: true, force: true });
-      db.prepare('DELETE FROM node_transcripts WHERE job_id = ?').run(row.job_id);
+      deletedRows += Number(db.prepare('DELETE FROM node_transcripts WHERE job_id = ?').run(row.job_id).changes);
       db.prepare('UPDATE jobs SET pruned_at = ? WHERE job_id = ?').run(new Date().toISOString(), row.job_id);
     }
     removed.push(entry);
+  }
+  // Deleted rows leave free pages inside the database file; give them back.
+  if (deletedRows > 0) {
+    try { db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM'); }
+    catch (error) { process.stderr.write(`Could not shrink the database after pruning: ${error.message}\n`); }
   }
   return { dry_run: dryRun, removed, skipped, bytes: removed.reduce((sum, entry) => sum + entry.bytes, 0) };
 }
@@ -353,28 +359,40 @@ function appendTranscriptEvent(jobId, nodeId, event) {
     .run(jobId, nodeId, seq, new Date().toISOString(), encoded);
 
 }
-const jobColumns = new Set(db.prepare('PRAGMA table_info(jobs)').all().map((column) => column.name));
-for (const [name, type] of Object.entries({
-  loop_snapshot_json: 'TEXT', loop_state_json: 'TEXT', active_execution_id:'TEXT', workflow_version:'INTEGER',
-  handoff_json: 'TEXT',
-  chain_snapshot_json: 'TEXT',
-  node_runs_json: 'TEXT',
-  acceptance_checks_json: 'TEXT',
-  acceptance_status: "TEXT NOT NULL DEFAULT 'not_configured'",
-  acceptance_results_json: 'TEXT',
-  workflow_id: 'TEXT',
-  workflow_name: 'TEXT',
-  before_run_snapshot_json: 'TEXT',
-  before_run_skip_json: 'TEXT',
-  from_job_id: 'TEXT',
-  pruned_at: 'TEXT',
-  after_run_snapshot_json: 'TEXT',
-  after_run_runs_json: 'TEXT',
-})) {
-  if (!jobColumns.has(name)) db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
+// Schema changes run once, in order. `PRAGMA user_version` counts how many
+// have run on this database, so a new column goes into a NEW entry at the end
+// of this list, never into an earlier one.
+const MIGRATIONS = [
+  // 1: every jobs column added since the first release (each guarded, so databases of any age catch up).
+  () => {
+  const jobColumns = new Set(db.prepare('PRAGMA table_info(jobs)').all().map((column) => column.name));
+  for (const [name, type] of Object.entries({
+    loop_snapshot_json: 'TEXT', loop_state_json: 'TEXT', active_execution_id:'TEXT', workflow_version:'INTEGER',
+    handoff_json: 'TEXT',
+    chain_snapshot_json: 'TEXT',
+    node_runs_json: 'TEXT',
+    acceptance_checks_json: 'TEXT',
+    acceptance_status: "TEXT NOT NULL DEFAULT 'not_configured'",
+    acceptance_results_json: 'TEXT',
+    workflow_id: 'TEXT',
+    workflow_name: 'TEXT',
+    before_run_snapshot_json: 'TEXT',
+    before_run_skip_json: 'TEXT',
+    from_job_id: 'TEXT',
+    pruned_at: 'TEXT',
+    after_run_snapshot_json: 'TEXT',
+    after_run_runs_json: 'TEXT',
+  })) {
+    if (!jobColumns.has(name)) db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
+  }
+  if (!jobColumns.has('project_root')) db.exec('ALTER TABLE jobs ADD COLUMN project_root TEXT');
+  db.prepare('UPDATE jobs SET project_root = ? WHERE project_root IS NULL').run(canonicalProjectRoot);
+  },
+];
+for (let version = db.prepare('PRAGMA user_version').get().user_version; version < MIGRATIONS.length; version += 1) {
+  MIGRATIONS[version]();
+  db.exec(`PRAGMA user_version = ${version + 1}`);
 }
-if (!jobColumns.has('project_root')) db.exec('ALTER TABLE jobs ADD COLUMN project_root TEXT');
-db.prepare('UPDATE jobs SET project_root = ? WHERE project_root IS NULL').run(canonicalProjectRoot);
 
 const initialWorkflow = {
   id: 'workflow-v1',
@@ -850,7 +868,8 @@ function trackChild(jobId, nodeId, child, executionId=null) {
     activeGroups.set(`${jobId}:${nodeId}`, { pgid: child.pid, startedAt: Date.now() });
     // Durable copy: after a hard crash the next start must be able to find
     // and stop this group before another worker is admitted to the target.
-    try { db.prepare('INSERT OR REPLACE INTO worker_processes VALUES(?,?,?,?)').run(jobId, nodeId, child.pid, new Date().toISOString()); } catch {}
+    try { db.prepare('INSERT OR REPLACE INTO worker_processes VALUES(?,?,?,?)').run(jobId, nodeId, child.pid, new Date().toISOString()); }
+    catch (error) { process.stderr.write(`Could not record worker process ${child.pid} for crash recovery: ${error.message}\n`); }
   }
 }
 
@@ -5570,7 +5589,8 @@ async function recoverAfterRestart() {
   // lock is in memory, so a survivor would otherwise share its target with
   // the next job.
   let survivors = [];
-  try { survivors = db.prepare('SELECT job_id, node_id, pgid FROM worker_processes').all().filter((r) => groupBelongsToJob(r.pgid, r.job_id)); } catch {}
+  try { survivors = db.prepare('SELECT job_id, node_id, pgid FROM worker_processes').all().filter((r) => groupBelongsToJob(r.pgid, r.job_id)); }
+  catch (error) { process.stderr.write(`Could not check for surviving workers: ${error.message}\n`); }
   for (const { pgid } of survivors) killProcessGroup(pgid, 'SIGTERM');
   const stopped = new Set(survivors.map((r) => r.job_id));
   for (const jobId of restartRunningJobs) {

@@ -36,22 +36,28 @@ export async function ensureWorkspace(projectRoot, jobId, executionId) {
   return { dir, output };
 }
 
-// Relative path -> { size, mtime } for every regular file; symlinks are ignored.
+// Relative path -> { size, mtime } for regular files, shallowest first and
+// stopping after SCAN_LIMIT of them (`truncated` says so); symlinks are ignored.
 export async function scanWorkspace(dir) {
   const files = new Map();
-  let entries;
-  try { entries = await readdir(dir, { withFileTypes: true, recursive: true }); }
-  catch (error) { if (error.code === 'ENOENT') return files; throw error; }
-  for (const entry of entries) {
-    if (files.size >= SCAN_LIMIT) break;
-    if (!entry.isFile()) continue;
-    const full = path.join(entry.parentPath ?? entry.path, entry.name);
-    try {
-      const info = await lstat(full);
-      files.set(path.relative(dir, full).split(path.sep).join('/'), { size: info.size, mtime: Math.round(info.mtimeMs) });
-    } catch { /* removed while scanning */ }
+  let truncated = false;
+  const pending = [dir];
+  for (let next = 0; next < pending.length && !truncated; next += 1) {
+    let entries;
+    try { entries = await readdir(pending[next], { withFileTypes: true }); }
+    catch (error) { if (error.code === 'ENOENT' && next === 0) return { files, truncated }; continue; }
+    for (const entry of entries) {
+      const full = path.join(pending[next], entry.name);
+      if (entry.isDirectory()) { pending.push(full); continue; }
+      if (!entry.isFile()) continue;
+      if (files.size >= SCAN_LIMIT) { truncated = true; break; }
+      try {
+        const info = await lstat(full);
+        files.set(path.relative(dir, full).split(path.sep).join('/'), { size: info.size, mtime: Math.round(info.mtimeMs) });
+      } catch { /* removed while scanning */ }
+    }
   }
-  return files;
+  return { files, truncated };
 }
 
 // Who last changed which file. Workers run one at a time, so whatever changed
@@ -68,7 +74,7 @@ export async function refreshWorkspaceIndex({ dataDir, projectRoot, jobId, curre
   const dir = workspacePath(projectRoot, jobId);
   const indexFile = path.join(dataDir, 'jobs', jobId, 'workspace-index.json');
   const index = await readIndex(indexFile);
-  const scanned = await scanWorkspace(dir);
+  const { files: scanned, truncated } = await scanWorkspace(dir);
   const files = {};
   for (const [name, info] of scanned) {
     const before = index.files[name];
@@ -82,36 +88,37 @@ export async function refreshWorkspaceIndex({ dataDir, projectRoot, jobId, curre
     await writeFile(staging, JSON.stringify(next), { mode: 0o600 });
     await rename(staging, indexFile);
   } catch { /* the index only improves the listing */ }
-  return files;
+  return { files, truncated };
 }
 
 const size = (bytes) => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
-export function formatListing(files, { limit = LISTING_LIMIT } = {}) {
+export function formatListing(files, { limit = LISTING_LIMIT, truncated = false } = {}) {
   if (!files) return '[listed when the worker starts]';
   const names = Object.keys(files).sort();
   if (!names.length) return '(empty)';
   const lines = names.slice(0, limit).map((name) => `- ${name} (${size(files[name].size)}${files[name].worker ? `, last written by ${files[name].worker}` : ''})`);
   if (names.length > limit) lines.push(`- … and ${names.length - limit} more; list the folder to see them`);
+  if (truncated) lines.push(`- … the folder holds more than ${SCAN_LIMIT} files; the rest are not listed. It should stay small.`);
   return lines.join('\n');
 }
 
 // Prompt section for one execution.
-export function workspaceSection({ dir, output, files, reference = null }) {
-  const parts = [`## Shared workspace\n\nA scratch folder shared by every worker of this job, kept inside the project but hidden from git: ${dir}\nUse it for working notes, plans, findings, test logs and anything a later worker or the user needs that does not belong in the project's own files. Read what earlier workers left before you start; update a file instead of adding a near-duplicate, and keep names descriptive. It is not part of the deliverable: do not copy scratch files into the project or ship them. Keep it small: do not copy the project, its dependencies or build output into it (refer to paths, or use git diff); large copies fill the disk. Name the files that matter in your handoff. Files do not trigger execution.\nYour own evidence folder: ${output} (put your evidence here; treat other executions' folders as read-only).\n\nCurrent files:\n${formatListing(files)}`];
+export function workspaceSection({ dir, output, files, truncated = false, reference = null }) {
+  const parts = [`## Shared workspace\n\nA scratch folder shared by every worker of this job, kept inside the project but hidden from git: ${dir}\nUse it for working notes, plans, findings, test logs and anything a later worker or the user needs that does not belong in the project's own files. Read what earlier workers left before you start; update a file instead of adding a near-duplicate, and keep names descriptive. It is not part of the deliverable: do not copy scratch files into the project or ship them. Keep it small: do not copy the project, its dependencies or build output into it (refer to paths, or use git diff); large copies fill the disk. Name the files that matter in your handoff. Files do not trigger execution.\nYour own evidence folder: ${output} (put your evidence here; treat other executions' folders as read-only).\n\nCurrent files:\n${formatListing(files, { truncated })}`];
   if (reference) {
-    parts.push(`### Earlier run's workspace (read-only reference)\n\nThis job continues from job ${reference.jobId}. Its workspace is ${reference.dir}. Read it for context; do not change it, and copy into your workspace anything you want to build on.\n${reference.missing ? '(That folder no longer exists.)' : formatListing(reference.files)}`);
+    parts.push(`### Earlier run's workspace (read-only reference)\n\nThis job continues from job ${reference.jobId}. Its workspace is ${reference.dir}. Read it for context; do not change it, and copy into your workspace anything you want to build on.\n${reference.missing ? '(That folder no longer exists.)' : formatListing(reference.files, { truncated: reference.truncated })}`);
   }
   return parts.join('\n\n');
 }
 
 export async function referenceWorkspace({ dataDir, projectRoot, jobId }) {
   const dir = workspacePath(projectRoot, jobId);
-  const scanned = await scanWorkspace(dir);
+  const { files: scanned, truncated } = await scanWorkspace(dir);
   const index = await readIndex(path.join(dataDir, 'jobs', jobId, 'workspace-index.json'));
   const files = {};
   for (const [name, info] of scanned) files[name] = { ...info, worker: index.files[name]?.worker ?? null };
-  return { jobId, dir, files, missing: scanned.size === 0 && !(await lstat(dir).catch(() => null)) };
+  return { jobId, dir, files, truncated, missing: scanned.size === 0 && !(await lstat(dir).catch(() => null)) };
 }
 
 // Removes a job's workspace; drops `.queen/` too once nothing else is in it.
