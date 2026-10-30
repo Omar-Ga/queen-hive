@@ -10,17 +10,19 @@
   then `../..`. Confirm `<repo>/src/cli.js` exists; if the repository has
   moved, locate it rather than guessing. Use `node <repo>/src/cli.js` in
   place of `queenctl`, or ask the user whether to run `npm link` there once.
-- **The skill is missing from another agent.** `queenctl install-skill` links
-  it into every agent home it finds (`~/.claude`, `~/.codex`, `~/.agents`,
-  `~/.gemini/config` for Antigravity). For native waiting customization,
-  follow the `queen-setup` skill's Skills step in that harness.
+- **The skill is missing from another agent.** `queenctl setup --detect`
+  lists the agents it finds; `queenctl setup --harness <ids>` (or `--yes` for
+  the detected ones) installs the skill where each one loads it, and
+  `--scope local` does it for the current project only. Ask the user which
+  agents they use if it is not obvious.
 - **Connection refused.** The service is not running: `queenctl service start`
   runs it in the background (`status` and `stop` too). It serves the API and
   the user's canvas at `http://127.0.0.1:4174` (the port is `QUEEN_PORT`).
 - **Anything else, or a first install.** `queenctl doctor` checks Node, the
   service, each worker CLI and its sign-in, workflows and skills, with a fix
-  for each problem. For installing or updating Queen itself, the
-  `queen-setup` skill has the steps.
+  for each problem. To update Queen, pull the repository, run `npm install`
+  and `npm run build`, and run `queenctl setup --yes` to repair the skill
+  installs.
 - **Unauthorized, or a token file is missing.** `queenctl` and the service
   must use the same `QUEEN_DATA_DIR`. Tell the user; do not create tokens.
 

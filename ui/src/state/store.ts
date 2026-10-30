@@ -232,7 +232,10 @@ export interface NodeExecution extends NodeRun {
   inputs?: Array<{ execution_id: string; node_id: string; purpose?: string; path: string }>;
 }
 
+// A job from a list carries `partial: true`: only what the run list shows. The
+// full job comes from `GET /v1/jobs/<id>` or the live stream.
 export interface Job {
+  partial?: boolean;
   job_id: string;
   submission_id: string;
   project_root: string;
@@ -244,9 +247,10 @@ export interface Job {
   executions?: NodeExecution[];
   active_execution_id?: string | null;
   workspace_path?: string;
+  job_dir?: string;
+  from_job_id?: string;
   loop?: { status?: string; pass?: number; max_passes?: number; rounds?: Array<Record<string, any>>; criteria?: string; latest_findings?: string } | null;
   rounds?: Array<Record<string, any>>;
-  nodes: Record<string, NodeRun | any>;
   workflow_id?: string | null;
   workflow_name?: string | null;
   run_coder?: boolean;

@@ -176,12 +176,26 @@ export async function configCommand(command, args, { request, resolveWorkflow, r
     if (positional.length !== 1) return false;
     return print(await request(`/v1/catalog/templates/${enc(positional[0])}${flags.adapter ? `?type=${enc(flags.adapter)}` : ''}`));
   }
+  if (command === 'jobs' && args[0] === 'prune') {
+    // Removes the scratch workspaces (.queen/jobs/<id>) of finished jobs.
+    const { positional, flags } = parseArgs(args.slice(1), { '--job': 'value', '--older-than': 'value', '--all-projects': 'bool', '--dry-run': 'bool' });
+    if (positional.length) return false;
+    const body = { dry_run: Boolean(flags.dryRun) };
+    if (flags.job !== undefined) body.job_id = flags.job;
+    else {
+      const days = flags.olderThan === undefined ? 7 : Number(flags.olderThan);
+      if (!Number.isFinite(days) || days < 0) fail('--older-than needs a number of days, zero or more.');
+      body.older_than_days = days;
+      if (!flags.allProjects) body.project_root = await realpath(process.cwd());
+    }
+    return print(await request('/v1/workspaces/prune', json(body)));
+  }
   if (command === 'jobs') {
     const { positional, flags } = parseArgs(args, { '--status': 'value', '--limit': 'value' });
     const limit = flags.limit === undefined ? 20 : Number(flags.limit);
     if (positional.length || !Number.isInteger(limit) || limit < 1) return false;
-    const data = await request('/v1/jobs');
-    const jobs = (data.jobs || []).filter((job) => !flags.status || job.status === flags.status).slice(0, limit).map((job) => ({
+    const data = await request(`/v1/jobs?limit=${limit}${flags.status ? `&status=${enc(flags.status)}` : ''}`);
+    const jobs = (data.jobs || []).map((job) => ({
       job_id: job.job_id, status: job.status, workflow: job.workflow_name || null, project_root: job.project_root,
       created_at: job.created_at, ...(job.activity ? { activity: job.activity } : {}), ...(job.error ? { error: String(job.error).slice(0, 300) } : {}),
     }));

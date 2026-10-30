@@ -25,6 +25,7 @@ import {
 import { createSseSink } from './sse-client.js';
 import { killProcessGroup, killProcessTree, processGroupAlive } from './proc.js';
 import { buildBeforeRunPrompt, buildWorkerPrompt, prepareExecutionContext, publishExecutionOutputs } from './context.js';
+import { folderSize, removeWorkspace, workspaceExists, workspacePath } from './workspace.js';
 import { agentSummary, agentWorker, byOrder, loadCatalog, templateSummary, templateWorkflow } from './catalog.js';
 import { personalityListing, setActivePersonality } from './personality.js';
 import { defaultDataDir, findExecutable, isWindows, prependPath, spawnCli } from './platform.js';
@@ -88,6 +89,54 @@ function within(parent, child) {
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
 }
 
+// Cleans up finished jobs: the scratch workspace in the project, and the heavy
+// parts of Queen's record (transcripts, and the evidence folders earlier
+// versions kept there). Results, handoffs, prompts and lifecycle events stay.
+let pruning = false;
+async function pruneJobs({ olderThanDays, jobId, projectRoot: onlyRoot = null, dryRun = false }) {
+  const rows = db.prepare('SELECT job_id, status, updated_at, project_root, from_job_id, pruned_at FROM jobs').all();
+  // A workspace an unfinished job still reads as its reference stays.
+  const referenced = new Set(rows.filter((row) => !isTerminalStatus(row.status) && row.from_job_id).map((row) => row.from_job_id));
+  const cutoff = Date.now() - olderThanDays * 86_400_000;
+  const removed = []; const skipped = [];
+  for (const row of rows) {
+    if (jobId !== undefined && row.job_id !== jobId) continue;
+    const root = row.project_root || canonicalProjectRoot;
+    if (onlyRoot && root !== onlyRoot) continue;
+    const hasWorkspace = await workspaceExists(root, row.job_id);
+    const recordDir = path.join(dataDir, 'jobs', row.job_id);
+    const evidence = []; // evidence folders earlier versions kept in the record
+    for (const entry of await readdir(path.join(recordDir, 'executions'), { withFileTypes: true }).catch(() => [])) {
+      if (entry.isDirectory() && await lstat(path.join(recordDir, 'executions', entry.name, 'output')).catch(() => null)) evidence.push(path.join(recordDir, 'executions', entry.name, 'output'));
+    }
+    const hasTranscripts = !row.pruned_at && db.prepare('SELECT 1 FROM node_transcripts WHERE job_id = ? LIMIT 1').get(row.job_id);
+    if (!hasWorkspace && !evidence.length && !hasTranscripts) { if (jobId !== undefined) skipped.push({ job_id: row.job_id, reason: 'nothing to remove' }); continue; }
+    if (!isTerminalStatus(row.status)) { skipped.push({ job_id: row.job_id, reason: `job is ${row.status}` }); continue; }
+    if (jobId === undefined && Date.parse(row.updated_at) > cutoff) continue;
+    const keepWorkspace = hasWorkspace && referenced.has(row.job_id);
+    if (keepWorkspace) skipped.push({ job_id: row.job_id, reason: 'a queued or running job continues from its workspace' });
+    if (keepWorkspace && !evidence.length && !hasTranscripts) continue;
+    const entry = { job_id: row.job_id, project_root: root, ...(hasWorkspace && !keepWorkspace ? { path: workspacePath(root, row.job_id) } : {}), bytes: 0 };
+    if (hasWorkspace && !keepWorkspace) entry.bytes += await folderSize(workspacePath(root, row.job_id));
+    for (const folder of evidence) entry.bytes += await folderSize(folder);
+    if (!dryRun) {
+      if (hasWorkspace && !keepWorkspace) await removeWorkspace(root, row.job_id);
+      for (const folder of evidence) await rm(folder, { recursive: true, force: true });
+      db.prepare('DELETE FROM node_transcripts WHERE job_id = ?').run(row.job_id);
+      db.prepare('UPDATE jobs SET pruned_at = ? WHERE job_id = ?').run(new Date().toISOString(), row.job_id);
+    }
+    removed.push(entry);
+  }
+  return { dry_run: dryRun, removed, skipped, bytes: removed.reduce((sum, entry) => sum + entry.bytes, 0) };
+}
+
+// The earlier job whose workspace this job may read (`submit --from`).
+function workspaceReference(row) {
+  if (!row?.from_job_id) return null;
+  const earlier = jobSelect.get(row.from_job_id);
+  return { jobId: row.from_job_id, projectRoot: earlier?.project_root || canonicalProjectRoot };
+}
+
 // --- Task 2: durable execution control --------------------------------------
 // Bounded in-process dispatcher: one active job per canonical target, up to a
 // small configurable global limit. Queued jobs survive restarts; running jobs
@@ -118,6 +167,8 @@ const canonicalProjectRoot = await realpath(projectRoot);
 const maxActiveJobs = parseActiveLimit(process.env.QUEEN_MAX_ACTIVE_JOBS);
 const shutdownGraceMs = parseGraceMs(process.env.QUEEN_SHUTDOWN_GRACE_MS, 10_000);
 const cancelKillGraceMs = parseGraceMs(process.env.QUEEN_CANCEL_KILL_GRACE_MS, 5_000);
+// Opt-in automatic cleanup of finished jobs older than this many days (0 = off).
+const retentionDays = (() => { const value = Number(process.env.QUEEN_RETENTION_DAYS ?? 0); return Number.isFinite(value) && value >= 0 ? value : 0; })();
 const workerRetries = (() => { const value = Number(process.env.QUEEN_WORKER_RETRIES ?? 1); return Number.isInteger(value) && value >= 0 && value <= 5 ? value : 1; })();
 const workerRetryDelayMs = parseGraceMs(process.env.QUEEN_WORKER_RETRY_DELAY_MS, 3_000);
 await mkdir(dataDir, { recursive: true, mode: 0o700 });
@@ -272,7 +323,7 @@ function jobRuntime(row) {
  const before=skipped ? {id:skipped.id,name:skipped.name,status:'skipped',skipped_at_submission:true,reason:'Skipped at submission (--skip-before-run).'} : beforeSnapshot ? {...(beforeRun || {id:beforeSnapshot.id,name:beforeSnapshot.name,status:['queued','running'].includes(row.status) ? 'pending' : 'skipped'}),
    staged_decision:staged?.decision || null,staged_report:beforeRun?.decision ? null : staged?.report || null} : null;
  return {before_run:before,executions:executions.map(executionSummary), active_execution_id:row.active_execution_id || null, loop:parseJson(row.loop_state_json), workflow_version:row.workflow_version || null,
- job_dir:path.join(dataDir,'jobs',row.job_id),workspace_path:path.join(dataDir,'jobs',row.job_id)};
+ job_dir:path.join(dataDir,'jobs',row.job_id),workspace_path:workspacePath(row.project_root || canonicalProjectRoot,row.job_id),...(row.from_job_id ? {from_job_id:row.from_job_id} : {}),...(row.pruned_at ? {pruned_at:row.pruned_at} : {})};
 }
 const MAX_TRANSCRIPT_EVENTS = 500;
 const MAX_TRANSCRIPT_EVENT_CHARS = 12_000;
@@ -327,6 +378,8 @@ for (const [name, type] of Object.entries({
   workflow_name: 'TEXT',
   before_run_snapshot_json: 'TEXT',
   before_run_skip_json: 'TEXT',
+  from_job_id: 'TEXT',
+  pruned_at: 'TEXT',
   after_run_snapshot_json: 'TEXT',
   after_run_runs_json: 'TEXT',
 })) {
@@ -2214,7 +2267,19 @@ try {
 
 const jobSelect = db.prepare('SELECT * FROM jobs WHERE job_id = ?');
 const jobBySubmission = db.prepare('SELECT * FROM jobs WHERE submission_id = ?');
-const jobsList = db.prepare('SELECT * FROM jobs ORDER BY created_at DESC LIMIT 100');
+// Lists carry only what a run list shows; the snapshots, node runs and results
+// are loaded per job (`GET /v1/jobs/<id>`).
+const JOB_LIST_MAX = 200;
+const jobsList = db.prepare(`SELECT job_id, submission_id, project_root, status, activity, error, created_at, updated_at,
+  workflow_id, workflow_name, acceptance_status, from_job_id, substr(work_order, 1, 500) AS work_order
+  FROM jobs WHERE (?1 IS NULL OR status = ?1) ORDER BY created_at DESC LIMIT ?2`);
+function listedJobs({ status = null, limit = 100 } = {}) {
+  return jobsList.all(status, Math.min(Math.max(1, limit), JOB_LIST_MAX)).map((row) => {
+    const queue = row.status === 'queued' ? getQueueInfo(row.job_id) : { queue_position: null, wait_reason: null };
+    return { ...row, project_root: row.project_root || canonicalProjectRoot, error: typeof row.error === 'string' ? row.error.slice(0, 300) : row.error,
+      queue_position: queue.queue_position, wait_reason: queue.wait_reason, partial: true };
+  });
+}
 // Task 2 recovery runs after all helpers are defined (see recoverAfterRestart
 // near server startup): queued jobs stay queued and resume; running jobs are
 // marked interrupted with uncertainty and never replayed. Legacy failed rows
@@ -3494,11 +3559,6 @@ function publicJob(row) {
     }
   }
 
-  const nodes = {};
-  for (const nr of nodeRuns) {
-    nodes[nr.id] = nr;
-  }
-
   let finalResult = null;
   if (row.result_json) {
     try { finalResult = JSON.parse(row.result_json); } catch { finalResult = row.result_json; }
@@ -3533,7 +3593,6 @@ function publicJob(row) {
     status: row.status,
     run_coder: Boolean(row.run_coder),
     node_runs: nodeRuns,
-    nodes,
     handoff: finalHandoff,
     activity: row.activity,
     result: finalResult,
@@ -4018,7 +4077,7 @@ async function runBeforeRun(jobId, worker, workOrder, projectRoot) {
   try {
     for(const skill of worker.skills || []) await access(skill.snapshotPath,fsConstants.R_OK);
     const context=await prepareExecutionContext({dataDir,jobId,executionId,worker,workOrder,projectRoot,
-      placement:'before-run',serviceUrl:`http://${host}:${port}`});
+      reference:workspaceReference(jobSelect.get(jobId)),placement:'before-run',serviceUrl:`http://${host}:${port}`});
     if(!active()) return null;
     run.paths=context.paths;run.prompt_path=context.paths.prompt;persistExecution(jobId,run);
     await runAdapterWorker(worker.type,{
@@ -4039,7 +4098,7 @@ async function runBeforeRun(jobId, worker, workOrder, projectRoot) {
     if(!active()) return null;
     const control=controlsFor(jobId,executionId).find(c=>c.kind === 'before-run');
     if(!control) throw Object.assign(new Error('Before-run execution ended without an explicit CLI decision.'),{code:'before_run_decision_missing'});
-    run.paths=await publishExecutionOutputs({dataDir,jobId,executionId,result:control.report,handoff:control.report});
+    run.paths=await publishExecutionOutputs({dataDir,jobId,executionId,projectRoot,result:control.report,handoff:control.report});
     if(!active()) return null;
     run.status='succeeded';run.decision=control.decision;run.result=control.report;run.handoff=control.report;finishNodeTiming(run);
     // No await between committing the decision and the terminal/start gate.
@@ -4196,7 +4255,7 @@ async function runJobOwned(jobId, claimedRoot) {
       const inputs=executionInputs(jobId,worker,i,chain,loop,repair);
       if(beforeInput && i === 0 && pass === 1) inputs.unshift(beforeInput);
       const context=await prepareExecutionContext({dataDir,jobId,executionId,worker,workOrder:row.work_order,inputs,
-       position:i+1,totalWorkers:chain.length,nextWorkerName:chain[i+1]?.name,resumed:Boolean(resumeSessionId),
+       projectRoot:jobProjectRoot,reference:workspaceReference(row),position:i+1,totalWorkers:chain.length,nextWorkerName:chain[i+1]?.name,resumed:Boolean(resumeSessionId),
        loop:inBody ? {...loop,pass,is_evaluator:i === loop.source_index,guidance:i === loop.source_index ? EVALUATOR_GUIDANCE : ''} : null});
       if(jobSelect.get(jobId)?.status !== 'running') return;
       prompt=context.prompt;
@@ -4413,7 +4472,7 @@ async function runJobOwned(jobId, claimedRoot) {
       currentHandoff = resolvedHandoff;
     }
 
-    try {nodeRuns[i].paths=await publishExecutionOutputs({dataDir,jobId,executionId,result:rawResult.result,handoff:resolvedHandoff});}
+    try {nodeRuns[i].paths=await publishExecutionOutputs({dataDir,jobId,executionId,projectRoot:jobProjectRoot,result:rawResult.result,handoff:resolvedHandoff});}
     catch(error) {stopJobFromNode(jobId,worker,nodeRuns,i,{error:error.message,errorCategory:'artifact_publish_failed'});return;}
     if(jobSelect.get(jobId)?.status !== 'running') return;
     nodeRuns[i].status = 'succeeded';
@@ -4882,7 +4941,7 @@ async function apiOwned(req, res) {
       warehouse_skills: await listWarehouseSkills(),
       profile: readConfig('profile'),
       coder_profile: readConfig('coder_profile'),
-      jobs: jobsList.all().map(publicJob),
+      jobs: listedJobs(),
       dispatcher: describeDispatcher(),
       cli: 'queenctl submit <work-order.md> [--submission-id <id>] [--workflow <name-or-id>] · queenctl wait <job-id>',
     });
@@ -5227,6 +5286,8 @@ async function apiOwned(req, res) {
 
     if (body.skip_before_run !== undefined && typeof body.skip_before_run !== 'boolean') return send(res, 400, { error: 'skip_before_run must be true or false.' });
     const skipBeforeRun = body.skip_before_run === true;
+    if (body.from_job_id !== undefined && body.from_job_id !== null && (typeof body.from_job_id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(body.from_job_id))) return send(res, 400, { error: 'from_job_id must be a job ID.' });
+    const fromJobId = body.from_job_id || null;
 
     // Validate acceptance checks if provided (syntactic only; needed for replay comparison).
     const acceptanceChecks = validateAcceptanceChecks(body.acceptance_checks);
@@ -5247,6 +5308,7 @@ async function apiOwned(req, res) {
         return send(res, 409, { error: 'This submission ID is already bound to different acceptance checks.' });
       }
       if (Boolean(existing.before_run_skip_json) !== skipBeforeRun) return send(res, 409, { error: 'This submission ID is already bound to a different before-run skip choice.' });
+      if ((existing.from_job_id || null) !== fromJobId) return send(res, 409, { error: 'This submission ID is already bound to a different earlier job.' });
       if (hasExplicitWorkflow) {
         for (const sel of providedSelectors) {
           const text = String(sel).trim();
@@ -5263,6 +5325,15 @@ async function apiOwned(req, res) {
         }
       }
       return send(res, 200, { job_id: existing.job_id, submission_id: submissionId, project_root: existing.project_root || canonicalProjectRoot, status: existing.status, idempotent_replay: true, workflow_id: existing.workflow_id || null, workflow_name: existing.workflow_name || null });
+    }
+
+    // New submission: the earlier job it continues from must still have its workspace.
+    if (fromJobId) {
+      const earlier = jobSelect.get(fromJobId);
+      if (!earlier) return send(res, 400, { error: `Unknown job '${fromJobId}' to continue from.` });
+      if (!(await workspaceExists(earlier.project_root || canonicalProjectRoot, fromJobId))) {
+        return send(res, 400, { error: `Job '${fromJobId}' has no workspace on disk (it never ran or was pruned).` });
+      }
     }
 
     // New submission: resolve the workflow and validate its current chain.
@@ -5517,22 +5588,22 @@ async function apiOwned(req, res) {
         job_id, submission_id, work_order, profile_instructions, status, activity, created_at, updated_at,
         chain_snapshot_json, node_runs_json, run_coder, project_root,
         acceptance_checks_json, acceptance_status, workflow_id, workflow_name,
-        before_run_snapshot_json, after_run_snapshot_json, after_run_runs_json,loop_snapshot_json,loop_state_json,workflow_version,before_run_skip_json
-      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        before_run_snapshot_json, after_run_snapshot_json, after_run_runs_json,loop_snapshot_json,loop_state_json,workflow_version,before_run_skip_json,from_job_id
+      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       jobId, submissionId, body.work_order, chain[0].instructions, 'queued', `Queued for ${beforeRunSnapshot?.name || chain[0].name}`, now, now,
       JSON.stringify(chain), JSON.stringify(initialNodeRuns), chain.some((w) => w.type === 'codex') ? 1 : 0, projectRoot,
       JSON.stringify(acceptanceChecks.checks || []), acceptanceStatus, selectedRaw.id, selectedRaw.name,
       beforeRunSnapshot ? JSON.stringify(beforeRunSnapshot) : null, JSON.stringify(afterRunSnapshot), null,validation.loop ? JSON.stringify(validation.loop) : null,
       validation.loop ? JSON.stringify({...validation.loop,pass:1,status:'pending',rounds:[],latest_findings:null}) : null,currentWorkflow.version,
-      beforeRunSkip ? JSON.stringify(beforeRunSkip) : null
+      beforeRunSkip ? JSON.stringify(beforeRunSkip) : null, fromJobId
     );
     jobAccepted = true;
     appendJobEvent(jobId, 'job.accepted', {
-      payload: { submission_id: submissionId, project_root: projectRoot, node_ids: chain.map((w) => w.id), workflow_id: selectedRaw.id, workflow_name: selectedRaw.name, after_run_ids: afterRunSnapshot.map((w) => w.id), ...(beforeRunSkip ? { before_run_skipped: beforeRunSkip.id } : {}) },
+      payload: { submission_id: submissionId, project_root: projectRoot, node_ids: chain.map((w) => w.id), workflow_id: selectedRaw.id, workflow_name: selectedRaw.name, after_run_ids: afterRunSnapshot.map((w) => w.id), ...(beforeRunSkip ? { before_run_skipped: beforeRunSkip.id } : {}), ...(fromJobId ? { from_job_id: fromJobId } : {}) },
     });
     broadcastJob(jobSelect.get(jobId), 'job-created');
-    send(res, 202, { job_id: jobId, submission_id: submissionId, project_root: projectRoot, status: 'queued', idempotent_replay: false, workflow_id: selectedRaw.id, workflow_name: selectedRaw.name });
+    send(res, 202, { job_id: jobId, submission_id: submissionId, project_root: projectRoot, status: 'queued', idempotent_replay: false, workflow_id: selectedRaw.id, workflow_name: selectedRaw.name, workspace_path: workspacePath(projectRoot, jobId), ...(fromJobId ? { from_job_id: fromJobId } : {}) });
     setImmediate(() => tryDispatch());
     return;
     } finally {
@@ -5540,7 +5611,25 @@ async function apiOwned(req, res) {
       if (!jobAccepted) await rm(jobDir, { recursive: true, force: true }).catch(() => {});
     }
   }
-  if (req.method === 'GET' && pathname === '/v1/jobs') return send(res, 200, { jobs: jobsList.all().map(publicJob) });
+  if (req.method === 'POST' && pathname === '/v1/workspaces/prune') {
+    const body = await readJson(req);
+    const olderThanDays = body.older_than_days === undefined ? 7 : body.older_than_days;
+    if (typeof olderThanDays !== 'number' || !Number.isFinite(olderThanDays) || olderThanDays < 0) return send(res, 400, { error: 'older_than_days must be a number of days, zero or more.' });
+    if (body.job_id !== undefined && typeof body.job_id !== 'string') return send(res, 400, { error: 'job_id must be a job ID.' });
+    let onlyRoot = null;
+    if (body.project_root !== undefined) {
+      try { onlyRoot = await realpath(String(body.project_root)); } catch { return send(res, 400, { error: 'project_root must be an existing directory.' }); }
+    }
+    const outcome = await pruneJobs({ olderThanDays, jobId: body.job_id, projectRoot: onlyRoot, dryRun: body.dry_run === true });
+    if (body.job_id !== undefined && !outcome.removed.length && !outcome.skipped.length) return send(res, 404, { error: `Unknown job '${body.job_id.slice(0, 100)}'.` });
+    return send(res, 200, outcome);
+  }
+  if (req.method === 'GET' && pathname === '/v1/jobs') {
+    const status = url.searchParams.get('status');
+    const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : 100;
+    if (!Number.isInteger(limit) || limit < 1) return send(res, 400, { error: 'limit must be a positive whole number.' });
+    return send(res, 200, { jobs: listedJobs({ status: status || null, limit }) });
+  }
   if (req.method === 'GET' && pathname === '/v1/jobs/events') {
     sseClients.add(res);
     res.writeHead(200, {
@@ -5839,6 +5928,15 @@ httpServer.listen(port, host, () => {
     process.stderr.write(`Restart recovery failed: ${error.message}\n`);
     if (!shuttingDown) { dispatchingEnabled = true; tryDispatch(); }
   });
+  if (retentionDays > 0) {
+    const sweep = () => {
+      if (shuttingDown || pruning) return;
+      pruning = true;
+      pruneJobs({ olderThanDays: retentionDays }).catch((error) => process.stderr.write(`Retention cleanup failed: ${error.message}\n`)).finally(() => { pruning = false; });
+    };
+    setTimeout(sweep, 30_000).unref();
+    setInterval(sweep, 6 * 3_600_000).unref();
+  }
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => beginShutdown(signal));

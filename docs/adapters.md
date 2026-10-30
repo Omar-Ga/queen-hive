@@ -56,7 +56,9 @@ recent session, forks a repair session, or retries a failed resume as fresh work
 Codex uses `exec --sandbox danger-full-access resume ... <id> -`; AGY passes
 `--conversation <id>` on resume, `--mode accept-edits`,
 `--dangerously-skip-permissions`, `--disable-slash-commands`, and
-`--add-dir <QUEEN_JOB_DIR>` when `QUEEN_JOB_DIR` is set in its environment;
+`--add-dir <QUEEN_JOB_DIR>` (Queen's record of the job, which sits outside the
+project; the shared workspace is inside the working directory and needs no
+extra grant) when `QUEEN_JOB_DIR` is set in its environment;
 `agyWorkerEnv` strips host Antigravity IDE/session environment variables
 (`ANTIGRAVITY_*`, `AGY_BROWSER_*`, `CHROME_DEVTOOLS_MCP_JS`, and `/antigravity/`
 paths from `LD_LIBRARY_PATH` / `GSETTINGS_SCHEMA_DIR`). OpenCode adds

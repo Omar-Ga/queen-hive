@@ -140,7 +140,7 @@ for (const type of ['agy','codex','opencode','claude']) for (const mode of ['con
       assert.equal(job.executions[1].inputs[0].execution_id, job.before_run.execution_id);
     }
     assert.equal(await readFile(job.before_run.paths.result, 'utf8'), 'USER REPORT');
-    const frozen = JSON.parse(await readFile(path.join(job.workspace_path, 'snapshot/workflow.json'), 'utf8'));
+    const frozen = JSON.parse(await readFile(path.join(job.job_dir, 'snapshot/workflow.json'), 'utf8'));
     assert.equal(frozen.before_run.instructions, 'USER PURPOSE'); assert.equal(frozen.nodes.length, 2);
     const transcript = await fx.request(`/v1/jobs/${id}/nodes/gate/transcript`); assert.equal(transcript.response.status, 200);
     const history = await fx.request(`/v1/workflows/${wf.id}/nodes/gate/transcripts`); assert.equal(history.body.runs.length, 1);
@@ -186,7 +186,7 @@ test('before-run STOP skips configured checks, loop, and after-run counters', as
   assert.equal(r.response.status, 202, JSON.stringify(r.body)); const job = await fx.until(r.body.job_id);
   assert.equal(job.status, 'stopped'); assert.equal(job.acceptance_status, 'unknown'); assert.equal(job.acceptance_results[0].actual.skipped, true);
   assert.equal(job.loop.status, 'skipped'); assert.equal(job.after_run_runs, null);
-  assert.deepEqual(await readdir(path.join(fx.root, 'target')), []);
+  assert.deepEqual(await readdir(path.join(fx.root, 'target')), ['.queen']); // only the job's scratch workspace
   const db = new DatabaseSync(path.join(fx.root, 'state/queen.sqlite')); t.after(() => db.close());
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM after_run_counters').get().n, 0);
 });
@@ -203,7 +203,7 @@ test('before-run config validates, preserves omitted config, removes explicitly,
   const removed = await fx.request(`/v1/workflows/${wf.id}`, { ...post({ workflow: { before_run: null }, expected_version: renamed.body.workflow.version }), method: 'PUT' });
   assert.equal(removed.body.workflow.before_run, null);
   const job = (await fx.request(`/v1/jobs/${id}`)).body;
-  const frozen = JSON.parse(await readFile(path.join(job.workspace_path, 'snapshot/workflow.json'), 'utf8'));
+  const frozen = JSON.parse(await readFile(path.join(job.job_dir, 'snapshot/workflow.json'), 'utf8'));
   assert.equal(frozen.name, 'Gated'); assert.equal(frozen.before_run.instructions, 'USER PURPOSE');
 });
 
@@ -254,7 +254,7 @@ test('before-run queued snapshot and skills survive edits, removal and restart',
   assert.deepEqual((await fx.calls()).map(c => c.node), ['gate','first','second']);
   const prompt = await readFile(job.before_run.prompt_path, 'utf8');
   assert.match(prompt, /USER PURPOSE/); assert.match(prompt, /USER SKILL DESCRIPTION/); assert.doesNotMatch(prompt, /ORIGINAL SKILL BODY|CHANGED SKILL BODY/);
-  const frozen = await readFile(path.join(job.workspace_path, 'snapshot/skills', imported.body.skill.id, 'SKILL.md'), 'utf8');
+  const frozen = await readFile(path.join(job.job_dir, 'snapshot/skills', imported.body.skill.id, 'SKILL.md'), 'utf8');
   assert.match(frozen, /ORIGINAL SKILL BODY/);
 });
 
@@ -336,7 +336,7 @@ test('before-run skip at submission runs only the chain and binds the submission
   assert.deepEqual(job.before_run, { id: 'gate', name: 'gate', status: 'skipped', skipped_at_submission: true, reason: 'Skipped at submission (--skip-before-run).' });
   const calls = await fx.calls(); assert.deepEqual(calls.map(c => c.node), ['first','second']);
   assert.doesNotMatch(calls[0].prompt, /USER REPORT/); assert.match(calls[0].prompt, /ORIGINAL TASK/);
-  const frozen = JSON.parse(await readFile(path.join(job.workspace_path, 'snapshot/workflow.json'), 'utf8'));
+  const frozen = JSON.parse(await readFile(path.join(job.job_dir, 'snapshot/workflow.json'), 'utf8'));
   assert.equal(frozen.before_run, null); assert.equal(frozen.before_run_skipped.id, 'gate');
   const replay = await fx.request('/v1/gui/jobs', post(body)); assert.equal(replay.response.status, 200); assert.equal(replay.body.idempotent_replay, true);
   const mismatch = await fx.request('/v1/gui/jobs', post({ ...body, skip_before_run: false })); assert.equal(mismatch.response.status, 409);

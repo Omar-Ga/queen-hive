@@ -35,6 +35,9 @@ sensible choices where you were silent.
 - Pointers: the ticket, spec sections and guidance files that apply, and
   decisions already made with the user. Add paths or helpers you already
   know; do not explore the code to fill this in. The Coder reads the code.
+- A follow-up to an earlier job: submit with `--from <job-id>` and say in one
+  line what to take from it ("the Scout's findings.md lists the failing
+  cases"), instead of pasting its results into the order.
 ```
 
 ## What makes the difference

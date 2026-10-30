@@ -697,8 +697,8 @@ test('existing Slice 1 and Slice 2 jobs remain readable after migration', async 
   const fx = await startService(t, root);
   const { body: job } = await fx.request('/v1/jobs/legacy-job');
   assert.equal(job.status, 'succeeded');
-  assert.equal(job.nodes.discovery.status, 'succeeded');
-  assert.equal(job.nodes.discovery.result.summary, 'legacy result');
+  assert.equal(job.node_runs.find((node) => node.id === 'discovery').status, 'succeeded');
+  assert.equal(job.node_runs.find((node) => node.id === 'discovery').result.summary, 'legacy result');
   assert.equal(job.run_coder, false);
 });
 

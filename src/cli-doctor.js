@@ -1,5 +1,5 @@
 // queenctl doctor: one report on everything Queen needs, each check with a
-// fix. Used by people and by the queen-setup skill. Prints JSON; exits 1 when
+// fix. Used by people and agents. Prints JSON; exits 1 when
 // something required is missing.
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
@@ -8,7 +8,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { getAdapterCommand, listAdapterMetadata } from './adapters/registry.js';
-import { AGENT_SKILL_DIRS, isManagedSkillCopy } from './cli-install.js';
+import { isManagedSkillCopy, readInstalls, staleEntries } from './cli-install.js';
+import { detectHarnesses, harnessById, skillsFolder } from './harnesses.js';
 import { activePersonalityId } from './personality.js';
 import { commandInvocation, findExecutable, isWindows } from './platform.js';
 
@@ -26,21 +27,25 @@ async function version(command) {
 
 const realpath = (file) => { try { return realpathSync(file); } catch { return null; } };
 
-async function skillLinks() {
-  const found = {};
-  for (const [home, skills] of Object.entries(AGENT_SKILL_DIRS)) {
-    if (!existsSync(path.join(os.homedir(), home))) continue;
-    for (const skill of ['queen', 'queen-setup']) {
-      const installed = path.join(os.homedir(), skills, skill);
-      const target = realpath(installed);
-      let readable = false;
-      try { readable = Boolean(readFileSync(path.join(installed, 'SKILL.md'), 'utf8').trim()); } catch {}
-      const owned = Boolean(target) && (target === realpath(path.join(repoRoot, 'skills', skill)) ||
-        await isManagedSkillCopy(installed, skill));
-      (found[skill] ||= []).push({ home: `~/${skills}`, ok: readable && owned });
-    }
+// Every place Queen's skill should be: recorded installs, plus the user-level
+// folder of each harness that looks installed.
+async function skillInstalls(dataDir) {
+  const places = new Map();
+  for (const item of await readInstalls(dataDir)) if (item.skill === 'queen') places.set(item.path, { recorded: true });
+  for (const found of detectHarnesses().filter((item) => item.detected)) {
+    const installed = path.join(skillsFolder(harnessById(found.id), 'global'), 'queen');
+    if (!places.has(installed)) places.set(installed, { recorded: false, harness: found.label });
   }
-  return found;
+  const checked = [];
+  for (const [installed, info] of places) {
+    const target = realpath(installed);
+    let readable = false;
+    try { readable = Boolean(readFileSync(path.join(installed, 'SKILL.md'), 'utf8').trim()); } catch {}
+    const present = Boolean(target) || existsSync(installed);
+    const owned = Boolean(target) && (target === realpath(path.join(repoRoot, 'skills', 'queen')) || await isManagedSkillCopy(installed, 'queen'));
+    checked.push({ path: installed, ok: readable && owned, present, ...info });
+  }
+  return checked;
 }
 
 export async function doctorCommand(args, { baseUrl, dataDir, request }) {
@@ -90,12 +95,18 @@ export async function doctorCommand(args, { baseUrl, dataDir, request }) {
     } catch {}
   }
 
-  const links = await skillLinks();
-  const queenHomes = (links.queen || []).filter((link) => link.ok).map((link) => link.home);
-  const missing = (links.queen || []).filter((link) => !link.ok).map((link) => link.home);
-  add('skills', queenHomes.length > 0 && !missing.length,
-    [queenHomes.length ? `queen skill in ${queenHomes.join(', ')}` : 'queen skill not installed in any agent', missing.length ? `missing from ${missing.join(', ')}` : ''].filter(Boolean).join('; '),
-    'Run queenctl install-skill.', false);
+  const installs = await skillInstalls(dataDir);
+  const stale = await staleEntries();
+  const good = installs.filter((item) => item.ok);
+  const broken = installs.filter((item) => !item.ok && (item.recorded || item.present));
+  const absent = installs.filter((item) => !item.ok && !item.recorded && !item.present);
+  const tilde = (file) => file.replace(os.homedir(), '~');
+  add('skills', good.length > 0 && !broken.length && !stale.length,
+    [good.length ? `queen skill in ${good.map((item) => tilde(path.dirname(item.path))).join(', ')}` : 'queen skill not installed in any agent',
+      broken.length ? `damaged or not Queen's: ${broken.map((item) => tilde(item.path)).join(', ')}` : '',
+      stale.length ? `leftover from an older version: ${stale.map(tilde).join(', ')}` : '',
+      good.length && absent.length ? `not installed for ${absent.map((item) => item.harness).join(', ')}` : ''].filter(Boolean).join('; '),
+    'Run queenctl setup.', false);
   add('personality', true, await activePersonalityId(dataDir), null, false);
 
   const ok = checks.every((check) => check.ok || !check.required);

@@ -69,7 +69,7 @@ test('user personalities are listed and replace a shipped one with the same id',
   assert.match(fallback.stderr, /'terse' was not found/);
 });
 
-test('install-skill links the skill into existing agent homes and is safe to repeat', async (t) => {
+test('setup links the skill into the detected agents\' folders and is safe to repeat', async (t) => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'queen-install-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const skill = await realpath(path.join(repoRoot, 'skills/queen'));
@@ -77,29 +77,28 @@ test('install-skill links the skill into existing agent homes and is safe to rep
   await mkdir(path.join(home, '.codex', 'skills'), { recursive: true });
   await symlink(skill, path.join(home, '.codex', 'skills', 'queen-planner'));
   await mkdir(path.join(home, 'elsewhere'));
-  const env = { ...process.env, HOME: home };
+  const env = { ...process.env, HOME: home, QUEEN_DATA_DIR: path.join(home, 'state') };
   const install = async (...args) => {
-    try { return { code: 0, ...JSON.parse((await run(process.execPath, [path.join(repoRoot, 'src/cli.js'), 'install-skill', ...args], { env })).stdout) }; }
+    try { return { code: 0, ...JSON.parse((await run(process.execPath, [path.join(repoRoot, 'src/cli.js'), 'setup', ...args], { env })).stdout) }; }
     catch (error) { return { code: error.code, ...JSON.parse(error.stdout || '{}'), stderr: error.stderr }; }
   };
 
-  const first = await install();
+  const first = await install('--harness', 'claude,codex');
   assert.equal(first.code, 0);
   assert.deepEqual(first.results.map((r) => [path.relative(home, r.dir), r.skill, r.status]), [
-    ['.claude/skills', 'queen', 'installed'], ['.claude/skills', 'queen-setup', 'installed'],
-    ['.codex/skills', 'queen', 'installed'], ['.codex/skills', 'queen-setup', 'installed'],
+    ['.claude/skills', 'queen', 'installed'], ['.agents/skills', 'queen', 'installed'],
   ]);
   assert.equal(await realpath(path.join(home, '.claude/skills/queen')), skill);
-  assert.equal(await realpath(path.join(home, '.claude/skills/queen-setup')), await realpath(path.join(repoRoot, 'skills/queen-setup')));
+  assert.equal(await realpath(path.join(home, '.agents/skills/queen')), skill);
   await assert.rejects(lstat(path.join(home, '.codex/skills/queen-planner')));
 
-  assert.deepEqual((await install()).results.map((r) => r.status), Array(4).fill('already installed'));
+  assert.deepEqual((await install('--harness', 'claude,codex')).results.map((r) => r.status), Array(2).fill('already installed'));
 
   await mkdir(path.join(home, 'custom'));
   await symlink(path.join(home, 'elsewhere'), path.join(home, 'custom', 'queen'));
   const conflict = await install('--dir', path.join(home, 'custom'));
   assert.equal(conflict.code, 1);
-  assert.deepEqual(conflict.results.map((r) => [r.skill, r.status]), [['queen', 'skipped'], ['queen-setup', 'installed']]);
+  assert.deepEqual(conflict.results.map((r) => [r.skill, r.status]), [['queen', 'skipped']]);
   const forced = await install('--dir', path.join(home, 'custom'), '--force');
   assert.equal(forced.results[0].status, 'installed');
   assert.equal(await realpath(path.join(home, 'custom', 'queen')), skill);

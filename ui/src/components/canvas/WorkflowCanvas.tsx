@@ -730,7 +730,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     const job = gatedJobData;
     setNodes((current) =>
       current.map((node) => {
-        const run = job.nodes?.[node.id];
+        const run = job.node_runs?.find((entry) => entry.id === node.id);
         if (!run) return node;
         return {
           ...node,
