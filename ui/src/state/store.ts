@@ -220,7 +220,6 @@ export interface Job {
   rounds?: Array<Record<string, any>>;
   workflow_id?: string | null;
   workflow_name?: string | null;
-  run_coder?: boolean;
   handoff?: string | null;
   result?: string | null;
   error?: string | null;

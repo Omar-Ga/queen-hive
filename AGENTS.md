@@ -64,5 +64,5 @@
 
 ## Change discipline
 
-- Don't restore the deleted read-only DAG milestone, turn counters, periodic triggers, content-addressed warehouse, or AGY-specific runtime assumptions unless asked.
+- Don't restore the pre-workflow Discovery/Coder job model (its columns stay in old databases, unused; a queued job with no chain snapshot fails visibly) or the `/v1/gui/profile` routes. Don't restore the deleted read-only DAG milestone, turn counters, periodic triggers, content-addressed warehouse, or AGY-specific runtime assumptions unless asked.
 - Don't invent architecture/roadmap ahead of the user's product description; smallest implementation that proves the next agreed behavior.

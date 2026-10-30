@@ -627,53 +627,7 @@ test('blocked worker stops run and fails node even if CLI exits 0', async (t) =>
   assert.equal(job.node_runs[1].status, 'pending');
 });
 
-test('existing Slice 1 and Slice 2 saved settings convert to editable nodes on startup', async (t) => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'queen-migrate-settings-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  await Promise.all([
-    mkdir(path.join(root, 'ordinary-folder')),
-    mkdir(path.join(root, 'capture')),
-    mkdir(path.join(root, 'state')),
-  ]);
-  await Promise.all([
-    writeFile(path.join(root, 'fake-agy.mjs'), ''),
-    writeFile(path.join(root, 'fake-codex.mjs'), ''),
-  ]);
-
-  const db = new DatabaseSync(path.join(root, 'state', 'queen.sqlite'));
-  db.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE jobs (job_id TEXT PRIMARY KEY, submission_id TEXT NOT NULL UNIQUE, work_order TEXT NOT NULL, profile_instructions TEXT NOT NULL, status TEXT NOT NULL, activity TEXT NOT NULL, result_json TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);');
-  const legacyWorkflow = {
-    id: 'workflow-discovery-v1',
-    name: 'Discovery',
-    version: 1,
-    active: true,
-    nodes: [
-      { id: 'discovery', name: 'Scout', type: 'agy', profile: 'discovery', position: { x: 180, y: 140 } },
-      { id: 'coder', name: 'Builder', type: 'codex', profile: 'coder', position: { x: 560, y: 140 } },
-    ],
-    edges: [{ id: 'e1', source: 'discovery', target: 'coder' }],
-  };
-  const legacyProfile = { id: 'discovery', name: 'Scout', instructions: 'Custom discovery instructions', model: 'gemini-3.8-flash-low' };
-  const legacyCoderProfile = { id: 'coder', name: 'Builder', instructions: 'Custom coder instructions', model: 'gpt-6-luna' };
-  db.prepare('INSERT INTO settings VALUES(?, ?)').run('workflow', JSON.stringify(legacyWorkflow));
-  db.prepare('INSERT INTO settings VALUES(?, ?)').run('profile', JSON.stringify(legacyProfile));
-  db.prepare('INSERT INTO settings VALUES(?, ?)').run('coder_profile', JSON.stringify(legacyCoderProfile));
-  db.close();
-
-  const fx = await startService(t, root);
-  const { body: context } = await fx.request('/v1/gui/context');
-
-  assert.equal(context.workflow.nodes.length, 2);
-  const [n1, n2] = context.workflow.nodes;
-  assert.equal(n1.name, 'Scout');
-  assert.equal(n1.instructions, 'Custom discovery instructions');
-  assert.equal(n1.model, 'gemini-3.8-flash-low');
-  assert.equal(n2.name, 'Builder');
-  assert.equal(n2.instructions, 'Custom coder instructions');
-  assert.equal(n2.model, 'gpt-6-luna');
-});
-
-test('existing Slice 1 and Slice 2 jobs remain readable after migration', async (t) => {
+test('a job row from before workflows stays readable', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'queen-migrate-jobs-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   await Promise.all([
@@ -692,14 +646,22 @@ test('existing Slice 1 and Slice 2 jobs remain readable after migration', async 
   db.prepare('INSERT INTO jobs VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
     'legacy-job', 'legacy-sub', 'read order', 'legacy instructions', 'succeeded', 'Discovery completed', result, null, new Date().toISOString(), new Date().toISOString()
   );
+  db.prepare('INSERT INTO jobs VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+    'legacy-queued', 'legacy-queued-sub', 'read order', 'legacy instructions', 'queued', 'Queued', null, null, new Date().toISOString(), new Date().toISOString()
+  );
   db.close();
 
   const fx = await startService(t, root);
   const { body: job } = await fx.request('/v1/jobs/legacy-job');
   assert.equal(job.status, 'succeeded');
-  assert.equal(job.node_runs.find((node) => node.id === 'discovery').status, 'succeeded');
-  assert.equal(job.node_runs.find((node) => node.id === 'discovery').result.summary, 'legacy result');
-  assert.equal(job.run_coder, false);
+  assert.deepEqual(job.node_runs, [], 'a pre-workflow job has no worker runs to show');
+  assert.equal(job.result.summary, 'legacy result');
+  assert.equal(job.run_coder, undefined);
+  // A pre-workflow job still waiting in the queue has no chain to run: it fails visibly.
+  let queued;
+  for (let i = 0; i < 100; i++) { queued = (await fx.request('/v1/jobs/legacy-queued')).body; if (queued.status !== 'queued') break; await new Promise((r) => setTimeout(r, 30)); }
+  assert.equal(queued.status, 'failed');
+  assert.match(queued.error, /predates workflows/);
 });
 
 test('queenctl submit returns an acceptance receipt without waiting while wait returns the terminal result', async (t) => {
@@ -2254,12 +2216,9 @@ test('run observability: legacy jobs report unknown history instead of zeroes', 
   const fx = await startService(t, root);
   const { body: job } = await fx.request('/v1/jobs/legacy-observability');
   assert.equal(job.status, 'succeeded');
-  assert.equal(job.node_runs[0].started_at, null);
-  assert.equal(job.node_runs[0].finished_at, null);
-  assert.equal(job.node_runs[0].duration_ms, null);
   const { body: summary } = await fx.request('/v1/jobs/legacy-observability/summary');
   assert.equal(summary.queue_ms, null);
-  assert.equal(summary.nodes[0].duration_ms, null);
+  assert.deepEqual(summary.nodes, []);
   const { body: events } = await fx.request('/v1/jobs/legacy-observability/events');
   assert.deepEqual(events.events, []);
 });
