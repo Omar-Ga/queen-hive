@@ -1,70 +1,26 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createServer } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile, chmod } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { availablePort, launchService, repoRoot } from '../test-support/service-harness.js';
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-
-async function availablePort() {
-  const server = createServer();
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const port = server.address().port;
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
 
 async function startService(t, root, extraEnv = {}, cwd = repoRoot) {
-  const port = await availablePort();
-  const url = `http://127.0.0.1:${port}`;
-  const service = spawn(process.execPath, [path.join(repoRoot, 'src/service.js'), '--dev'], {
-    cwd,
-    env: {
-      ...process.env,
-      QUEEN_PORT: String(port),
-      QUEEN_DATA_DIR: path.join(root, 'state'),
-      QUEEN_PROJECT_ROOT: path.join(root, 'ordinary-folder'),
-      QUEEN_AGY_PATH: path.join(root, 'fake-agy.mjs'),
-      QUEEN_CODEX_PATH: path.join(root, 'fake-codex.mjs'),
-      QUEEN_OPENCODE_PATH: path.join(root, 'fake-opencode.mjs'),
-      QUEEN_CLAUDE_PATH: path.join(root, 'fake-claude.mjs'),
-      QUEEN_PRINT_TIMEOUT: '10s',
-      CAPTURE_DIR: path.join(root, 'capture'),
-      ...extraEnv,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let output = '';
-  service.stdout.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
-  service.stderr.setEncoding('utf8').on('data', (chunk) => { output += chunk; });
-  const stop = async () => {
-    if (service.exitCode !== null) return;
-    service.kill('SIGTERM');
-    await Promise.race([once(service, 'exit'), new Promise((resolve) => setTimeout(resolve, 3_000))]);
-  };
-  t.after(stop);
-  for (let i = 0; i < 100; i += 1) {
-    try {
-      if ((await fetch(`${url}/v1/health`)).ok) break;
-    } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  assert.match(output, /Queen service listening/, output);
-  const token = (await readFile(path.join(root, 'state', 'service.token'), 'utf8')).trim();
-  const request = async (route, options = {}) => {
-    const response = await fetch(`${url}${route}`, {
-      ...options,
-      headers: { authorization: `Bearer ${token}`, ...options.headers },
-    });
-    return { response, body: await response.json() };
-  };
-  return { service, stop, url, request };
+  return launchService(t, { cwd, args: ['--dev'], env: {
+    QUEEN_DATA_DIR: path.join(root, 'state'),
+    QUEEN_PROJECT_ROOT: path.join(root, 'ordinary-folder'),
+    QUEEN_AGY_PATH: path.join(root, 'fake-agy.mjs'),
+    QUEEN_CODEX_PATH: path.join(root, 'fake-codex.mjs'),
+    QUEEN_OPENCODE_PATH: path.join(root, 'fake-opencode.mjs'),
+    QUEEN_CLAUDE_PATH: path.join(root, 'fake-claude.mjs'),
+    QUEEN_PRINT_TIMEOUT: '10s',
+    CAPTURE_DIR: path.join(root, 'capture'),
+    ...extraEnv,
+  } });
 }
 
 async function fixture(t, options = {}) {

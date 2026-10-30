@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { once } from 'node:events';
-import { createServer } from 'node:net';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -9,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { prepareExecutionContext } from '../src/context.js';
+import { launchService } from '../test-support/service-harness.js';
 import { ensureWorkspace, formatListing, refreshWorkspaceIndex, removeWorkspace, workspacePath } from '../src/workspace.js';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
@@ -121,39 +120,24 @@ async function fixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'queen-workspace-svc-'));
   await mkdir(path.join(root, 'target')); await mkdir(path.join(root, 'capture'));
   await writeFile(path.join(root, 'fake-codex.mjs'), fake, { mode: 0o755 });
-  const net = createServer(); net.listen(0, '127.0.0.1'); await once(net, 'listening');
-  const port = net.address().port; await new Promise(resolve => net.close(resolve));
-  const env = { ...process.env, QUEEN_PORT: String(port), QUEEN_DATA_DIR: path.join(root, 'state'), QUEEN_PROJECT_ROOT: path.join(root, 'target'),
-    QUEEN_CODEX_PATH: path.join(root, 'fake-codex.mjs'), QUEEN_PRINT_TIMEOUT: '10s', CAPTURE: path.join(root, 'capture'), QUEENCTL_PATH: path.join(repo, 'src/cli.js') };
-  let logs = '';
-  const child = spawn(process.execPath, [path.join(repo, 'src/service.js')], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] });
-  child.stdout.on('data', c => logs += c); child.stderr.on('data', c => logs += c);
-  t.after(async () => { if (child.exitCode === null) { child.kill('SIGTERM'); await once(child, 'exit'); } await rm(root, { recursive: true, force: true }); });
-  const url = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(url + '/v1/health')).ok) break; } catch {}
-    if (child.exitCode !== null) assert.fail(logs);
-    await new Promise(r => setTimeout(r, 30));
-  }
-  const token = (await readFile(path.join(root, 'state/service.token'), 'utf8')).trim();
-  const request = async (route, options = {}) => {
-    const response = await fetch(url + route, { ...options, headers: { authorization: `Bearer ${token}`, ...options.headers } });
-    return { response, body: await response.json() };
-  };
+  const service = await launchService(t, { env: { QUEEN_DATA_DIR: path.join(root, 'state'), QUEEN_PROJECT_ROOT: path.join(root, 'target'),
+    QUEEN_CODEX_PATH: path.join(root, 'fake-codex.mjs'), QUEEN_PRINT_TIMEOUT: '10s', CAPTURE: path.join(root, 'capture'), QUEENCTL_PATH: path.join(repo, 'src/cli.js') } });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { url, request } = service;
   const cli = (args, cwd = path.join(root, 'target')) => new Promise((resolve, reject) => {
-    const proc = spawn(process.execPath, [path.join(repo, 'src/cli.js'), ...args], { cwd, env: { ...env, QUEEN_URL: url } });
+    const proc = spawn(process.execPath, [path.join(repo, 'src/cli.js'), ...args], { cwd, env: { ...process.env, QUEEN_DATA_DIR: path.join(root, 'state'), QUEEN_PROJECT_ROOT: path.join(root, 'target'), QUEEN_URL: url } });
     let stdout = '', stderr = ''; proc.stdout.on('data', c => stdout += c); proc.stderr.on('data', c => stderr += c);
     proc.on('error', reject); proc.on('close', code => resolve({ code, stdout, stderr }));
   });
   const until = async id => {
     for (let i = 0; i < 400; i++) { const { body } = await request('/v1/jobs/' + id); if (!['queued', 'running'].includes(body.status)) return body; await new Promise(r => setTimeout(r, 30)); }
-    assert.fail('Job did not settle: ' + logs);
+    assert.fail('Job did not settle: ' + service.output());
   };
   const saved = await request('/v1/workflows', post({ name: 'Pair', nodes: [member('first'), member('second')], edges: [{ source: 'first', target: 'second' }], after_run: [] }));
   assert.equal(saved.response.status, 201, JSON.stringify(saved.body));
   const submit = async (extra = {}) => request('/v1/gui/jobs', post({ work_order: 'TASK', submission_id: crypto.randomUUID(), workflow_id: saved.body.workflow.id, ...extra }));
   const calls = async () => (await readFile(path.join(root, 'capture/calls.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
-  return { root, target: path.join(root, 'target'), request, cli, until, submit, calls, logs: () => logs };
+  return { root, target: path.join(root, 'target'), request, cli, until, submit, calls, logs: () => service.output() };
 }
 
 test('a job shares one workspace inside the project; a later job reads it with --from; prune removes it', { skip: !gitAvailable }, async t => {

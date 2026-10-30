@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createServer } from 'node:net';
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { launchService } from '../test-support/service-harness.js';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const post = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -73,40 +73,26 @@ async function fixture(t, mode = 'continue', env = {}) {
   await mkdir(path.join(root, 'target'));
   await mkdir(path.join(root, 'capture'));
   for (const type of ['agy','codex','opencode','claude']) await writeFile(path.join(root, `fake-${type}.mjs`), fake, { mode: 0o755 });
-  const net = createServer(); net.listen(0, '127.0.0.1'); await once(net, 'listening');
-  const port = net.address().port; await new Promise(resolve => net.close(resolve));
-  const serviceEnv = { ...process.env, QUEEN_PORT: String(port), QUEEN_DATA_DIR: path.join(root, 'state'), QUEEN_PROJECT_ROOT: path.join(root, 'target'),
+  const serviceEnv = { QUEEN_DATA_DIR: path.join(root, 'state'), QUEEN_PROJECT_ROOT: path.join(root, 'target'),
       ...Object.fromEntries(['agy','codex','opencode','claude'].map(type => [`QUEEN_${type.toUpperCase()}_PATH`, path.join(root, `fake-${type}.mjs`)])),
       QUEEN_PRINT_TIMEOUT: '3s', QUEEN_CANCEL_KILL_GRACE_MS: '50', BEFORE_MODE: mode, CAPTURE: path.join(root, 'capture'), QUEENCTL_PATH: path.join(repo, 'src/cli.js'), ...env };
-  let logs = '';
-  const launch = () => {
-    const child = spawn(process.execPath, [path.join(repo, 'src/service.js')], { cwd: repo, env: serviceEnv, stdio: ['ignore','pipe','pipe'] });
-    child.stdout.on('data', c => logs += c); child.stderr.on('data', c => logs += c); return child;
+  let service = await launchService(t, { env: serviceEnv });
+  serviceEnv.QUEEN_PORT = String(service.port);
+  const url = service.url, token = service.token;
+  const request = async (route, options = {}, auth = token) => {
+    const response = await fetch(url + route, { ...options, headers: { authorization: `Bearer ${auth}`, ...options.headers } });
+    return { response, body: await response.json() };
   };
-  let child = launch();
-  const stop = async () => { if (child.exitCode !== null) return; child.kill('SIGTERM'); await once(child, 'exit'); };
-  t.after(async () => { await stop(); await rm(root, { recursive: true, force: true }); });
-  const url = `http://127.0.0.1:${port}`;
-  const ready = async () => { for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(url + '/v1/health')).ok) break; } catch {}
-    if (child.exitCode !== null) assert.fail(logs);
-    await new Promise(r => setTimeout(r, 30));
-  }
-  };
-  await ready();
+  const stop = () => service.stop();
   const restart = async (changes = {}) => {
-    if(child.exitCode === null) { child.kill('SIGKILL'); await once(child, 'exit'); }
-    Object.assign(serviceEnv, changes); child = launch(); await ready();
+    if (service.child.exitCode === null) { service.child.kill('SIGKILL'); await once(service.child, 'exit'); }
+    Object.assign(serviceEnv, changes); service = await launchService(t, { env: serviceEnv });
   };
+  t.after(() => rm(root, { recursive: true, force: true }));
   const cli = (args, cwd = root) => new Promise((resolve, reject) => {
     const proc = spawn(process.execPath, [path.join(repo, 'src/cli.js'), ...args], {cwd, env:{...serviceEnv, QUEEN_URL:url}});
     let stdout='',stderr='';proc.stdout.on('data',c=>stdout+=c);proc.stderr.on('data',c=>stderr+=c);proc.on('error',reject);proc.on('close',code=>resolve({code,stdout,stderr}));
   });
-  const token = (await readFile(path.join(root, 'state/service.token'), 'utf8')).trim();
-  const request = async (route, options = {}, auth = token) => {
-    const response = await fetch(url + route, { ...options, headers: { authorization: `Bearer ${auth}`, ...options.headers } });
-    const body = await response.json(); return { response, body };
-  };
   const save = async wf => {
     const r = await request('/v1/workflows', post(wf)); assert.equal(r.response.status, 201, JSON.stringify(r.body)); return r.body.workflow;
   };
@@ -116,10 +102,10 @@ async function fixture(t, mode = 'continue', env = {}) {
   };
   const until = async (id, predicate = j => !['queued','running'].includes(j.status)) => {
     for (let i = 0; i < 300; i++) { const { body } = await request('/v1/jobs/' + id); if (predicate(body)) return body; await new Promise(r => setTimeout(r, 30)); }
-    assert.fail('Job did not settle: ' + logs);
+    assert.fail('Job did not settle: ' + service.output());
   };
   const calls = async () => (await readFile(path.join(root, 'capture/calls.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
-  return { root, get child() { return child; }, stop, restart, cli, url, token, request, save, submit, until, calls };
+  return { root, get child() { return service.child; }, stop, restart, cli, url, token, request, save, submit, until, calls };
 }
 
 for (const type of ['agy','codex','opencode','claude']) for (const mode of ['continue','stop','continue-file','stop-file']) {
