@@ -4142,7 +4142,7 @@ function roomTell(jobId, { from, to, text }) {
   if (!row || row.mode !== 'room') return { status: 409, error: 'This job is not a team room.' };
   if (row.status !== 'running') return { status: 409, error: 'The job is not running.' };
   const roster = roomRoster(row);
-  if (!roster.some((w) => w.id === from)) return { status: 400, error: `Unknown sender '${from}'.` };
+  if (from !== 'queen' && !roster.some((w) => w.id === from)) return { status: 400, error: `Unknown sender '${from}'.` };
   if (!roster.some((w) => w.id === to) || to === from) return { status: 404, error: `No teammate '${to}'. Teammates: ${roster.map((w) => w.id).filter((id) => id !== from).join(', ')}.` };
   if (typeof text !== 'string' || !text.trim() || text.length > ROOM_MESSAGE_LIMIT) return { status: 400, error: `Message must be nonempty text (max ${ROOM_MESSAGE_LIMIT} characters).` };
   addRoomMessage(jobId, { kind: 'tell', from, to, text: text.trim() });
@@ -5735,7 +5735,8 @@ async function apiOwned(req, res) {
     if (!action && req.method === 'GET') result = { status: 200, job_id: jobId, mode: row.mode, team: roomRoster(row).map((w) => ({ id: w.id, name: w.name, type: w.type, summary: w.summary })), messages: roomMessages(jobId) };
     else if (action === 'ask' && req.method === 'POST' && !askId) result = roomAsk(jobId, await readJson(req));
     else if (action === 'ask' && req.method === 'GET' && askId) result = await roomAskResult(jobId, askId, Number(url.searchParams.get('wait') || 0) * 1000);
-    else if (action === 'tell' && req.method === 'POST') result = roomTell(jobId, await readJson(req));
+    // A note sent with the service token (the user or the Queen) comes from 'queen'.
+    else if (action === 'tell' && req.method === 'POST') { const body = await readJson(req); result = roomTell(jobId, workerTokenJob(req) ? body : { ...body, from: 'queen' }); }
     else if (action === 'read' && req.method === 'GET') result = roomRead(jobId, url.searchParams.get('peer') || '');
     else if (action === 'inbox' && req.method === 'POST') {
       const body = await readJson(req);

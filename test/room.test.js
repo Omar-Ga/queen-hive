@@ -25,6 +25,12 @@ emit({ type: 'turn.started' });
 const mode = process.env.ROOM_FAKE || 'normal';
 if (id === 'lead') {
   if (mode === 'idle') { say('I looked around and stopped.'); }
+  else if (mode === 'listen') {
+    appendFileSync(process.env.CAPTURE_DIR + '/lead-started', 'x');
+    await new Promise((r) => setTimeout(r, 1500));
+    const notes = q('room', 'inbox');
+    q('complete', 'Heard: ' + notes); say('done');
+  }
   else if (mode === 'handoff') {
     try { q('handoff', 'not in a room'); } catch (error) { appendFileSync(process.env.CAPTURE_DIR + '/handoff-error.txt', String(error.stderr)); }
     q('complete', 'done anyway'); say('done');
@@ -121,4 +127,36 @@ test('team room: a room cannot carry a repair loop, and the mode must be known',
   assert.equal(bad.response.status, 400); assert.match(bad.body.error, /mode must be one of/);
   const chain = await post({ ...roomWorkflow, name: 'Chain', mode: undefined });
   assert.equal(chain.body.workflow.mode, 'chain', 'workflows default to chain mode');
+});
+
+test('team room: Codex hook trust edits only its own config table', async () => {
+  const { withHookTrust } = await import('../src/codex-hook-trust.js');
+  const key = '/<session-flags>/config.toml:post_tool_use:0:0';
+  const base = 'model = "gpt"\n\n[tui]\ntheme = "x"\n';
+  const added = withHookTrust(base, key, 'sha256:aa');
+  assert.match(added, /\[tui\]\ntheme = "x"/);
+  assert.match(added, /\[hooks\.state\."\/<session-flags>\/config\.toml:post_tool_use:0:0"\]\ntrusted_hash = "sha256:aa"\n$/);
+  const updated = withHookTrust(`${added}\n[mcp]\nx = 1\n`, key, 'sha256:bb');
+  assert.equal(updated.split('[hooks.state.').length - 1, 1, 'one table per key, never a duplicate');
+  assert.match(updated, /trusted_hash = "sha256:bb"/);
+  assert.doesNotMatch(updated, /sha256:aa/);
+  assert.match(updated, /\[mcp\]\nx = 1/, 'tables after it are kept');
+});
+
+test('team room: the user or Queen can send a note into a running room', async (t) => {
+  const fx = await setup(t, { ROOM_FAKE: 'listen' });
+  const created = await fx.request('/v1/workflows', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(roomWorkflow) });
+  const submitted = await fx.request('/v1/gui/jobs', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ work_order: 'Listen.', project_root: fx.project, workflow_id: created.body.workflow.id }) });
+  const jobId = submitted.body.job_id;
+  for (let i = 0; i < 200; i++) { if (await stat(path.join(fx.capture, 'lead-started')).then(() => true, () => false)) break; await new Promise((r) => setTimeout(r, 25)); }
+  const told = await fx.request(`/v1/jobs/${jobId}/room/tell`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to: 'lead', text: 'Requirement changed: use base 3.' }) });
+  assert.equal(told.response.status, 200, JSON.stringify(told.body));
+  assert.equal(told.body.delivered, 'live');
+  let job;
+  for (let i = 0; i < 200; i++) { job = (await fx.request(`/v1/jobs/${jobId}`)).body; if (!['queued', 'running'].includes(job.status)) break; await new Promise((r) => setTimeout(r, 50)); }
+  assert.equal(job.status, 'succeeded', job.error);
+  assert.match(job.result, /Heard: \[Note from queen\]: Requirement changed: use base 3\./);
+  const room = (await fx.request(`/v1/jobs/${jobId}/room`)).body;
+  assert.ok(room.messages[0].delivered_at, 'the drained note is marked delivered');
 });

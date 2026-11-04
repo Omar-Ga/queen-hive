@@ -9,7 +9,7 @@ import { personalityCommand } from './cli-personality.js';
 import { setupCommand } from './cli-install.js';
 import { serviceCommand } from './cli-service.js';
 import { doctorCommand } from './cli-doctor.js';
-import { defaultDataDir } from './platform.js';
+import { defaultDataDir, findExecutable, isWindows } from './platform.js';
 
 const baseUrl = (process.env.QUEEN_URL || `http://127.0.0.1:${process.env.QUEEN_PORT || 4174}`).replace(/\/$/, '');
 const dataDir = path.resolve(process.env.QUEEN_DATA_DIR || defaultDataDir());
@@ -41,6 +41,9 @@ function usage() {
     '  queenctl workflow set <workflow> <worker> [key=value]... [--agent <agent>] [--instructions-file <f>] [--handoff-file <f>] [--ending-file <f>]\n' +
     '  queenctl workflow loop <workflow> [--from <evaluator> --to <worker>] [--max-passes <n>] [--criteria <text> | --criteria-file <f>] [--checks <f>] | --remove\n' +
     '  queenctl workflow rename <workflow> <name> | default <workflow> | delete <workflow>\n' +
+    '  queenctl workflow mode <workflow> chain|room   (room: workers talk to each other instead of handing off)\n' +
+    '  queenctl room trust-codex                      (let Codex teammates get notes while they work)\n' +
+    '  queenctl room tell <job-id> <teammate> "<message>"   (a note to a teammate in a running room, from queen)\n' +
     '  queenctl adapters\n' +
     '  queenctl models [--adapter <type>] [--refresh]\n' +
     '  queenctl skills | skills import <folder>\n' +
@@ -478,6 +481,21 @@ try {
     });
 
     process.stdout.write(`${JSON.stringify({ ok: true, ...(receipt.execution_id ? { execution_id: receipt.execution_id } : {}) })}\n`);
+  } else if (command === 'room' && args[0] === 'trust-codex') {
+    // Codex runs Queen's live-delivery hook only once its exact content is trusted.
+    const { trustCodexRoomHook } = await import('./codex-hook-trust.js');
+    const codexPath = process.env.QUEEN_CODEX_PATH || await findExecutable('codex');
+    if (!codexPath) throw new Error('Codex CLI not found (set QUEEN_CODEX_PATH or put codex on PATH).');
+    const result = await trustCodexRoomHook({ codexPath, queenctlPath: path.join(dataDir, 'bin', isWindows ? 'queenctl.cmd' : 'queenctl') });
+    process.stdout.write(result.changed
+      ? `Trusted Queen's team-room hook for Codex in ${result.file} (${result.hash}).\n`
+      : 'Codex already trusts Queen\'s team-room hook.\n');
+  } else if (command === 'room' && args[0] === 'tell') {
+    // The user or the Queen leaves a note for a teammate in a running room.
+    const [, jobId, peer, ...rest] = args;
+    if (!jobId || !peer || !rest.join(' ').trim()) throw new Error('Usage: queenctl room tell <job-id> <teammate> "<message>"');
+    const data = await request(`/v1/jobs/${encodeURIComponent(jobId)}/room/tell`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to: peer, text: rest.join(' ').trim() }) });
+    process.stdout.write(`${data.message}\n`);
   } else if (command === 'room' && args[0] === 'inbox') {
     // Live-delivery hook, run by the worker CLI between steps. It must never break the
     // worker's step: any failure prints the CLI's "nothing to add" output and exits 0.

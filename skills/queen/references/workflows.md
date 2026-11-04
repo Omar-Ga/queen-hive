@@ -1,7 +1,8 @@
 # Building and editing workflows
 
 A workflow is a linear chain of workers, an optional before-run agent, an
-optional repair loop, and optional after-run workers. Saved workflows are listed by `queenctl workflows`.
+optional repair loop, and optional after-run workers. In `room` mode the same
+workers talk to each other instead of passing handoffs (see Team room). Saved workflows are listed by `queenctl workflows`.
 
 ## Commands
 
@@ -30,6 +31,9 @@ queenctl workflow set <workflow> <worker> [key=value]... [--agent <agent>] [--in
 queenctl workflow loop <workflow> --from <evaluator> --to <worker> --criteria <text> [--max-passes <n>] [--checks <checks.json>]
 queenctl workflow loop <workflow> --max-passes <n>   # change one setting of the existing loop
 queenctl workflow loop <workflow> --remove
+
+# mode
+queenctl workflow mode <workflow> chain|room  # room: workers talk to each other (see Team room below)
 
 # housekeeping
 queenctl workflow rename <workflow> <name>
@@ -95,6 +99,38 @@ change; never force an old copy over theirs.
   per target directory. Their failure does not fail the job.
 - A worker with no model keeps the workflow a draft: it saves and can be
   edited, but `submit` refuses and names the workers that still need a model.
+
+## Team room
+
+A workflow in `room` mode does not pass handoffs down the chain. Queen starts
+the first worker with the work order; any worker can then prompt a teammate
+and get its answer (`queenctl ask`), leave it a note (`queenctl tell`), or read
+its last message (`queenctl read`). Each teammate keeps its own native session,
+so a second question to it builds on the first. The job ends when a worker runs
+`queenctl complete`. Queen adds the commands and the team list to every
+worker's prompt; you never write them into instructions.
+
+- Choose a room when the workers need to consult each other while they work: a
+  coder that must ask the owner of a spec, a reviewer whose findings should go
+  straight back to the coder, several rounds of question and answer. Choose a
+  chain when you want a fixed order, a repair loop, or a handoff record per step.
+- First on the canvas is the worker that starts and normally finishes the job;
+  the canvas order is shown to workers as the usual flow, not enforced.
+- Write each worker's instructions as its role and what it owns ("you own the
+  API contract; answer questions about it"). Say who to consult before guessing:
+  in trials, a reviewer that resolved an ambiguous rule on its own introduced a
+  regression, and one line telling it to ask the rule's owner fixed it.
+- A room has no repair loop (the canvas and the service refuse one); before-run,
+  after-run and acceptance checks work as in a chain. Handoff settings are ignored.
+- Only one worker works at a time: the one asked works while the asker waits.
+  An ask has a time limit (`QUEEN_ROOM_ASK_TIMEOUT_MS`, default 15 minutes), an
+  identical repeat is answered from a cache, and a teammate answering an ask
+  may ask one more teammate but no deeper.
+- Notes reach a working teammate between its steps (Claude, AGY, and Codex once
+  `queenctl room trust-codex` has been run; `queenctl doctor` checks it), or at
+  its next turn otherwise. Follow a running room with `queenctl room <job-id>`;
+  pass the user's mid-job changes to a worker with
+  `queenctl room tell <job-id> <worker> "<message>"` (it arrives as a note from `queen`).
 
 ## Before-run agent
 
