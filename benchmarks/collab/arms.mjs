@@ -7,6 +7,7 @@ const FLASH = { type: 'agy', model: 'gemini-3.8-flash-medium' };
 const SELF_CHECK = 'Before you finish, re-read SPEC.md rule by rule and compare each rule with your code; write your own edge-case checks (boundaries, ties, empty and invalid inputs) in a scratch file outside this folder and fix every difference you find.';
 const CODER = 'You write the implementation in solution.js and get the visible examples passing.';
 const REVIEWER = 'You audit solution.js against SPEC.md rule by rule. Read the spec independently of how the code is written. Write adversarial checks in a scratch file outside the project folder, and fix every deviation you find directly in solution.js. Report what you changed.';
+const REVIEWER_REPORT = 'You audit solution.js against SPEC.md. Do not edit solution.js. Work out, from the spec alone, concrete inputs where the code would give a different result, run the code on them, and report only real mismatches as: input, what the spec requires (quote the rule), what the code returned. If you find none, say so in one line. Be brief: keep your report under 300 words.';
 const PROBER = 'You hunt for failures. Take the boundary values, ties, rounding cases, empty and invalid inputs the spec implies, work out the expected answer from the spec by hand, run solution.js on them and fix any mismatch in solution.js. Report what you changed.';
 
 const node = (id, name, model, instructions, x) => ({ id, name, ...model, instructions, position: { x, y: 120 } });
@@ -30,6 +31,7 @@ const flashTeam = (name, mode, coderText) => {
 };
 
 export const ARMS = {
+  'flash-room-report': { workflow: (label) => { const w = flashTeam(`bench ${label}`, 'room', `${CODER} When the visible examples pass, ask the Reviewer to audit your code against the spec. It reports mismatches but does not edit; you decide which are real, fix them yourself, and ask again only if you changed something significant. Finish when it reports nothing left.`); w.nodes[1].instructions = REVIEWER_REPORT; return w; } },
   'flash-chain': { workflow: (label) => flashTeam(`bench ${label}`, 'chain', CODER) },
   'flash-room': { workflow: (label) => flashTeam(`bench ${label}`, 'room', `${CODER} When the visible examples pass, ask the Reviewer to audit your code against the spec, apply what it reports (decide yourself if it disagrees with the spec), and finish once it has nothing left to fix.`) },
   'chain-lean': { workflow: (label) => lean(`bench ${label}`, 'chain', CODER) },
