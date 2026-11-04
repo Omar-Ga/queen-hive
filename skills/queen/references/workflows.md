@@ -153,6 +153,8 @@ that session.
   loop target gets the feedback in its own session). An evaluator that ends
   without deciding is reminded once, then the job fails. A step that ends
   without a final message is reminded once too.
+  A step whose process fails (crash, provider error) is rerun automatically,
+  as in a chain.
 - Any worker can stop the job with `queenctl complete --blocked "<reason>"`.
   `queenctl handoff` is refused; the last worker's final message is the result.
 - Before-run, after-run and acceptance checks work as in a chain; handoff

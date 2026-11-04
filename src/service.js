@@ -24,7 +24,7 @@ import { createSseSink } from './sse-client.js';
 import { killProcessGroup, killProcessTree, processGroupAlive } from './proc.js';
 import { buildBeforeRunPrompt, buildWorkerPrompt, executionPaths, prepareExecutionContext, publishExecutionOutputs } from './context.js';
 import { ROOM_MAX_DEPTH, ROOM_MESSAGE_LIMIT, ROOM_NUDGE, agyHooksFile, buildAskPrompt, buildRoomBrief, createRoomState, formatNotes, hookOutput, liveHookCommand, roleSummary } from './room.js';
-import { EVALUATOR_NUDGE, STEP_NUDGE, buildStepPrompt, buildTalkbackBrief, clipStepMessage } from './talkback.js';
+import { EVALUATOR_NUDGE, STEP_NUDGE, STEP_RETRY_NOTE, buildStepPrompt, buildTalkbackBrief, clipStepMessage } from './talkback.js';
 
 // chain: workers run in order and pass handoffs; room: workers talk to each other (src/room.js);
 // talkback: a chain whose workers pass final messages and can talk to each other (src/talkback.js).
@@ -331,7 +331,7 @@ function jobRuntime(row) {
  const before=skipped ? {id:skipped.id,name:skipped.name,status:'skipped',skipped_at_submission:true,reason:'Skipped at submission (--skip-before-run).'} : beforeSnapshot ? {...(beforeRun || {id:beforeSnapshot.id,name:beforeSnapshot.name,status:['queued','running'].includes(row.status) ? 'pending' : 'skipped'}),
    staged_decision:staged?.decision || null,staged_report:beforeRun?.decision ? null : staged?.report || null} : null;
  return {before_run:before,executions:executions.map(executionSummary), active_execution_id:row.active_execution_id || null, loop:parseJson(row.loop_state_json), workflow_version:row.workflow_version || null,
- job_dir:path.join(dataDir,'jobs',row.job_id),workspace_path:workspacePath(row.project_root || canonicalProjectRoot,row.job_id),...(row.from_job_id ? {from_job_id:row.from_job_id} : {}),...(row.pruned_at ? {pruned_at:row.pruned_at} : {})};
+ job_dir:path.join(dataDir,'jobs',row.job_id),...(isTalkMode(row.mode) ? {} : {workspace_path:workspacePath(row.project_root || canonicalProjectRoot,row.job_id)}),...(row.from_job_id ? {from_job_id:row.from_job_id} : {}),...(row.pruned_at ? {pruned_at:row.pruned_at} : {})};
 }
 const MAX_TRANSCRIPT_EVENTS = 500;
 const MAX_TRANSCRIPT_EVENT_CHARS = 12_000;
@@ -3861,6 +3861,15 @@ function finalizeAfterRunUncertain(jobId, reason) {
 
 // Adapter errors that mean "exited cleanly but the final report was unusable".
 const REPORT_CONTRACT_ERROR = /result contract|not valid JSON|without a final|did not emit a final|final result did not/i;
+// A worker process failure unrelated to its judgement (nonzero exit, provider/transient
+// error, malformed stream, stall), which Queen reruns automatically. Clean report-contract
+// failures, full time limits, startup failures, denied actions and coded errors are not.
+function rerunnableFailure(error) {
+ const message=String(error?.message || '');
+ if(error?.code || (!error?.exit && REPORT_CONTRACT_ERROR.test(message)) || /could not start|denied actions/i.test(message)) return false;
+ const category=classifyError(message);
+ return /stopped as stalled|malformed/i.test(message) || Boolean(error?.exit && !error.exit.timedOut) || category === 'transient' || category === 'provider_failure';
+}
 function controlsFor(jobId, executionId) {
  return db.prepare('SELECT kind,payload_json FROM worker_controls WHERE job_id = ? AND execution_id = ? ORDER BY rowid').all(jobId,executionId).map(r=>({kind:r.kind,...JSON.parse(r.payload_json)}));
 }
@@ -4096,7 +4105,7 @@ async function runRoomTurn(jobId, row, worker, prompt, { depth, limitMs, placeme
     Object.assign(run, { status: 'failed', error: message, error_category: category, finished_at: new Date().toISOString() });
     persistExecution(jobId, run);
     appendTranscriptEvent(jobId, worker.id, { kind: 'status', role: 'status', content: `Turn failed: ${message}`, milestone: true, execution_id: executionId });
-    return { ok: false, error: message, category, executionId };
+    return { ok: false, error: message, category, executionId, cause: error };
   } finally {
     untrackChild(jobId, worker.id);
     state.stack.splice(state.stack.lastIndexOf(executionId), 1);
@@ -4259,7 +4268,19 @@ async function runTalkback(jobId, row, chain, nodeRuns, beforeInput) {
         evaluator: isEvaluator ? { pass, max_passes: loop.max_passes, criteria: loop.criteria, target: loop.target } : null });
       nodeRuns[i] = { ...nodeRuns[i], status: 'running', result: null, handoff: null, error: null, error_category: null, finished_at: null, duration_ms: null, pass: inBody ? pass : 1, started_at: new Date().toISOString() };
       updateJob(jobId, { node_runs_json: JSON.stringify(nodeRuns) });
-      let turn = await runRoomTurn(jobId, row, worker, prompt, { depth: 0, limitMs: 0, placement: 'talkback', pass: nodeRuns[i].pass });
+      const stepTurn = (text) => runRoomTurn(jobId, row, worker, text, { depth: 0, limitMs: 0, placement: 'talkback', pass: nodeRuns[i].pass });
+      let turn = await stepTurn(prompt);
+      // Process failures unrelated to the work are rerun like a chain worker's, in the
+      // captured session when there is one; never once a decision or block was staged.
+      for (let retries = 1; !turn.ok && retries <= workerRetries && rerunnableFailure(turn.cause) && running()
+        && !controlsFor(jobId, turn.executionId).length && roomCompletion(jobId)?.status !== 'blocked'; retries += 1) {
+        nodeRuns[i].retries = retries;
+        appendJobEvent(jobId, 'node.retried', { nodeId: worker.id, payload: { execution_id: turn.executionId, attempt: retries, error_category: turn.category } });
+        appendTranscriptEvent(jobId, worker.id, { kind: 'status', role: 'status', content: `Worker attempt failed (${turn.category}); rerunning automatically (${retries} of ${workerRetries}).`, milestone: true, execution_id: turn.executionId });
+        if (workerRetryDelayMs) await new Promise((resolve) => setTimeout(resolve, workerRetryDelayMs));
+        if (!running()) return null;
+        turn = await stepTurn(hasSession(worker.id) ? STEP_RETRY_NOTE : `${STEP_RETRY_NOTE}\n\n${prompt}`);
+      }
       const decisionOf = (t) => { try { return loopDecision({}, controlsFor(jobId, t.executionId)); } catch { return null; } };
       const textMissing = (t) => !t.ok && /without a final message/.test(t.error || '');
       // One reminder in the same session when the step ends without its result.
@@ -4512,12 +4533,8 @@ async function runJobOwned(jobId, claimedRoot) {
         for (;;) {
           try { return await invoke(attemptPrompt, attemptSessionId); }
           catch (error) {
-            const message = String(error?.message || '');
-            const cleanContract = !error?.exit && !error?.code && REPORT_CONTRACT_ERROR.test(message);
-            const category = error?.code || classifyError(message);
-            const rerunnable = !cleanContract && !error?.code && !/could not start|denied actions/i.test(message) && (
-              /stopped as stalled|malformed/i.test(message) || (error?.exit && !error.exit.timedOut)
-              || category === 'transient' || category === 'provider_failure');
+            const category = error?.code || classifyError(String(error?.message || ''));
+            const rerunnable = rerunnableFailure(error);
             // A report already staged by this execution keeps the existing rule:
             // a process failure after it fails the worker rather than inviting a second decision.
             if (!rerunnable || controlsFor(jobId, executionId).length || (nodeRuns[i].retries || 0) >= workerRetries || jobSelect.get(jobId)?.status !== 'running') throw error;
@@ -5018,6 +5035,16 @@ async function apiOwned(req, res) {
    if(!forward.valid) return send(res,400,{error:forward.error});
    const ordered=forward.chain,edge=body.workflow.edges?.find(e=>e.kind === 'loop');
    const workerIndex=ordered.indexOf(worker),predecessor=ordered[workerIndex-1];
+   if(isTalkMode(body.workflow.mode)) {
+    // Talk modes: the brief plus, for talk-back, the first-pass step instructions.
+    const roster=ordered.map(w=>({...w,summary:roleSummary(w)})),self=roster[workerIndex],workOrder='[unchanged original work order]';
+    if(body.workflow.mode === 'room') return send(res,200,{prompt:buildRoomBrief({worker:self,roster,workOrder,starter:workerIndex === 0,flow:roster.map(w=>w.id).join(' → ')})});
+    const loop=edge ? {...edge,max_passes:edge.max_passes ?? 3} : null;
+    return send(res,200,{prompt:buildStepPrompt({worker:self,position:workerIndex+1,total:roster.length,next:roster[workerIndex+1] || null,
+     brief:buildTalkbackBrief({worker:self,roster,workOrder,loop}),beforeReport:workerIndex === 0 && body.workflow.before_run ? '[before-run report]' : null,
+     previous:predecessor ? {from:predecessor.id,text:`[${predecessor.id}'s final message]`} : null,
+     evaluator:loop?.source === worker.id ? {pass:1,max_passes:loop.max_passes,criteria:loop.criteria,target:loop.target} : null})});
+   }
    const targetIndex=ordered.findIndex(n=>n.id === edge?.target),sourceIndex=ordered.findIndex(n=>n.id === edge?.source);
    const loop=edge && workerIndex >= targetIndex && workerIndex <= sourceIndex ? {...edge,pass:1,is_evaluator:edge.source === worker.id,guidance:edge.source === worker.id ? EVALUATOR_GUIDANCE : ''}:null;
    const previewSources=[...(predecessor && predecessor.handoff_enabled !== false ? [predecessor.id]:[]),...(worker.context_sources || [])];
@@ -5775,7 +5802,7 @@ async function apiOwned(req, res) {
       payload: { submission_id: submissionId, project_root: projectRoot, node_ids: chain.map((w) => w.id), workflow_id: selectedRaw.id, workflow_name: selectedRaw.name, after_run_ids: afterRunSnapshot.map((w) => w.id), ...(beforeRunSkip ? { before_run_skipped: beforeRunSkip.id } : {}), ...(fromJobId ? { from_job_id: fromJobId } : {}) },
     });
     broadcastJob(jobSelect.get(jobId), 'job-created');
-    send(res, 202, { job_id: jobId, submission_id: submissionId, project_root: projectRoot, status: 'queued', idempotent_replay: false, workflow_id: selectedRaw.id, workflow_name: selectedRaw.name, workspace_path: workspacePath(projectRoot, jobId), ...(fromJobId ? { from_job_id: fromJobId } : {}) });
+    send(res, 202, { job_id: jobId, submission_id: submissionId, project_root: projectRoot, status: 'queued', idempotent_replay: false, workflow_id: selectedRaw.id, workflow_name: selectedRaw.name, ...(isTalkMode(currentWorkflow.mode) ? {} : { workspace_path: workspacePath(projectRoot, jobId) }), ...(fromJobId ? { from_job_id: fromJobId } : {}) });
     setImmediate(() => tryDispatch());
     return;
     } finally {

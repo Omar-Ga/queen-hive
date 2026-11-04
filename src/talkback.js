@@ -57,6 +57,7 @@ export function buildStepPrompt({ worker, brief, position, total, previous, befo
 }
 
 export const STEP_NUDGE = 'Your turn ended without a final message, so Queen has nothing to pass on. Do not redo the work: write the final message for your step now (what you did, where, what the next worker needs to know). If you are blocked, run `queenctl complete --blocked "<reason>"`.';
+export const STEP_RETRY_NOTE = 'Your previous attempt at this step stopped before it finished, because of a process or provider failure rather than anything in your work. It may have left partial changes in the project. Inspect the current state, continue from where it stopped without redoing finished work, and finish your step as instructed.';
 export const EVALUATOR_NUDGE = 'Your turn ended without a review decision, so nothing has been recorded. Do not redo the review: run exactly one of `queenctl loop complete "<evidence>"` to accept or `queenctl loop repair "<feedback>"` to send the work back, then end your turn.';
 
 export function clipStepMessage(text) {

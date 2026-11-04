@@ -9,7 +9,7 @@ import { launchService, repoRoot } from '../test-support/service-harness.js';
 // chain with a reviewer → coder repair loop, by its QUEEN_NODE_ID. TB_FAKE selects
 // other behaviours.
 const fakeCodex = `#!/usr/bin/env node
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 let prompt = '';
 for await (const chunk of process.stdin) prompt += chunk;
@@ -36,7 +36,11 @@ if (asked) {
     tryQ('handoff-error.txt', 'handoff', 'here is my handoff');
     tryQ('loop-error.txt', 'loop', 'complete', 'not mine');
   } else if (prompt.includes('sent it back to you for repair')) say('Fixed: added test/add.test.js.');
-  else {
+  else if (mode === 'crash' && !existsSync(capture + '/crashed')) {
+    appendFileSync(capture + '/crashed', 'x');
+    emit({ type: 'turn.failed', error: { message: 'stream disconnected before completion' } });
+    process.exit(1);
+  } else {
     const plan = q('ask', 'reviewer', 'What will you check?');
     const spec = q('ask', 'spec', 'Is add(a, b) right?');
     say('Built add.js. Reviewer plans: ' + plan + ' Spec says: ' + spec);
@@ -70,6 +74,7 @@ async function runJob(fx, workflow = talkbackWorkflow) {
   const submitted = await fx.request('/v1/gui/jobs', { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ work_order: 'Write add(a, b).', project_root: fx.project, workflow_id: created.body.workflow.id }) });
   assert.equal(submitted.response.status, 202, JSON.stringify(submitted.body));
+  assert.equal(submitted.body.workspace_path, undefined, 'the receipt names no workspace');
   let job;
   for (let i = 0; i < 400; i++) { job = (await fx.request(`/v1/jobs/${submitted.body.job_id}`)).body; if (!['queued', 'running'].includes(job.status)) break; await new Promise((r) => setTimeout(r, 50)); }
   const turns = (await readFile(path.join(fx.capture, 'turns.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
@@ -112,6 +117,30 @@ test('talk-back: steps run in chain order, pass final messages, ask both ways an
   assert.equal(room.mode, 'talkback');
   assert.deepEqual(room.messages.map((m) => [m.kind, m.from_id, m.to_id]), [['ask', 'coder', 'reviewer'], ['answer', 'reviewer', 'coder'], ['ask', 'coder', 'spec'], ['answer', 'spec', 'coder']]);
   assert.equal(await stat(path.join(fx.project, '.queen')).then(() => true, () => false), false, 'talk-back writes no workspace folder into the project');
+  assert.equal(job.workspace_path, undefined, 'and reports none');
+});
+
+test('talk-back: a step whose process fails is rerun once in its session', async (t) => {
+  const fx = await setup(t, { TB_FAKE: 'crash', QUEEN_WORKER_RETRY_DELAY_MS: '0' });
+  const { job, turns } = await runJob(fx);
+  assert.equal(job.status, 'succeeded', job.error);
+  const coder = turns.filter((x) => x.id === 'coder');
+  assert.match(coder[1].prompt, /previous attempt at this step stopped/);
+  assert.ok(coder[1].args.includes('resume'), 'the rerun continues the captured session');
+  assert.equal(job.node_runs[1].retries, 1);
+});
+
+test('talk-back: preview shows the step prompt; a room preview shows the brief', async (t) => {
+  const fx = await setup(t);
+  const preview = (workflow, node_id) => fx.request('/v1/workflows/preview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ workflow, node_id }) });
+  const reviewer = await preview(talkbackWorkflow, 'reviewer');
+  assert.equal(reviewer.response.status, 200, JSON.stringify(reviewer.body));
+  assert.match(reviewer.body.prompt, /## Chain with talk-back/);
+  assert.match(reviewer.body.prompt, /\[coder's final message\]/);
+  assert.match(reviewer.body.prompt, /queenctl loop repair/);
+  assert.doesNotMatch(reviewer.body.prompt, /handoff/i);
+  const room = await preview({ ...talkbackWorkflow, mode: 'room', edges: talkbackWorkflow.edges.slice(0, 2) }, 'spec');
+  assert.match(room.body.prompt, /## Team room/); assert.match(room.body.prompt, /You start the job/);
 });
 
 test('talk-back: handoff and loop controls are refused for ordinary steps; a silent step is reminded once', async (t) => {
