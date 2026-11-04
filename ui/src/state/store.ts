@@ -72,11 +72,14 @@ export interface AfterRunRun {
   exit?: NodeExit | null;
 }
 
+export type WorkflowMode = 'chain' | 'room';
+
 export interface WorkflowDef {
   id: string;
   name: string;
   version: number;
   active: boolean;
+  mode?: WorkflowMode;
   nodes: WorkerNodeConfig[];
   edges: WorkflowEdge[];
   before_run?: WorkerNodeConfig | null;
