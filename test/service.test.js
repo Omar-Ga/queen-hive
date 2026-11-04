@@ -25,7 +25,9 @@ async function startService(t, root, extraEnv = {}, cwd = repoRoot) {
 
 async function fixture(t, options = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'queen-slice3-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  // Tests may end while a job still writes into the data dir: retry, and never let a
+  // cleanup error skip the service's own stop hook (a leftover service hangs the run).
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {}));
   await Promise.all([
     mkdir(path.join(root, 'ordinary-folder')),
     mkdir(path.join(root, 'capture')),
