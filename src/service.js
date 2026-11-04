@@ -22,7 +22,8 @@ import {
 } from './adapters/registry.js';
 import { createSseSink } from './sse-client.js';
 import { killProcessGroup, killProcessTree, processGroupAlive } from './proc.js';
-import { buildBeforeRunPrompt, buildWorkerPrompt, prepareExecutionContext, publishExecutionOutputs } from './context.js';
+import { buildBeforeRunPrompt, buildWorkerPrompt, executionPaths, prepareExecutionContext, publishExecutionOutputs } from './context.js';
+import { ROOM_MAX_DEPTH, ROOM_MESSAGE_LIMIT, ROOM_NUDGE, agyHooksFile, buildAskPrompt, buildRoomBrief, createRoomState, formatNotes, hookOutput, liveHookCommand, roleSummary } from './room.js';
 import { folderSize, removeWorkspace, workspaceExists, workspacePath } from './workspace.js';
 import { agentSummary, agentWorker, byOrder, loadCatalog, templateSummary, templateWorkflow } from './catalog.js';
 import { personalityListing, setActivePersonality } from './personality.js';
@@ -3862,6 +3863,7 @@ function acceptWorkerControl(jobId,nodeId,body,kind) {
  if(!body || typeof body !== 'object' || Array.isArray(body)) return {status:400,error:'Control must be a JSON object.'};
  const row=jobSelect.get(jobId);
  if(!row) return {status:404,error:'Job not found.'};
+ if(row.mode === 'room' && kind !== 'finish') return {status:409,error:'This job is a team room: talk to teammates with queenctl ask / tell, and finish the job with queenctl complete.'};
  let executionId=body.execution_id;
  const legacy=kind === 'handoff' && !executionId && !row.loop_snapshot_json;
  if(legacy) executionId=executionsFor(jobId).find(e=>e.node_id === nodeId && e.status === 'running' && e.placement !== 'before-run')?.execution_id;
@@ -3996,6 +3998,217 @@ async function runBeforeRun(jobId, worker, workOrder, projectRoot) {
   } finally {untrackChild(jobId,worker.id);}
 }
 
+// ---- Team room (mode 'room'): see src/room.js for the model. -------------------------
+// One in-memory broker state per running room job. Turns run one at a time: the
+// starting worker holds the floor; a teammate runs only while a worker waits on its ask.
+const roomStates = new Map();
+const ROOM_ASK_LIMIT_MS = (() => { const v = Number(process.env.QUEEN_ROOM_ASK_TIMEOUT_MS ?? 900_000); return Number.isFinite(v) && v >= 0 ? v : 900_000; })();
+const ROOM_CACHE_MS = 600_000;
+const ROOM_MAX_STARTER_TURNS = (() => { const v = Number(process.env.QUEEN_ROOM_MAX_TURNS ?? 12); return Number.isInteger(v) && v > 0 ? v : 12; })();
+const workerQueenctl = path.join(workerBinDir, isWindows ? 'queenctl.cmd' : 'queenctl');
+
+function roomRoster(row) {
+  const chain = parseJson(row.chain_snapshot_json, []);
+  return chain.map((w) => ({ ...w, summary: roleSummary(w) }));
+}
+function addRoomMessage(jobId, { kind, from, to = null, text, askId = null, executionId = null, delivered = false }) {
+  const seq = (db.prepare('SELECT MAX(seq) AS seq FROM room_messages WHERE job_id = ?').get(jobId)?.seq || 0) + 1;
+  const at = new Date().toISOString();
+  db.prepare('INSERT INTO room_messages VALUES(?,?,?,?,?,?,?,?,?,?)').run(jobId, seq, at, kind, from, to, text, askId, executionId, delivered ? at : null);
+  appendJobEvent(jobId, `room.${kind}`, { nodeId: isValidWorkerId(from) ? from : null, payload: { seq, to, ask_id: askId, chars: text.length } });
+  if (isValidWorkerId(from)) appendTranscriptEvent(jobId, from, { kind: 'message', role: 'assistant', content: `[${kind}${to ? ` to ${to}` : ''}] ${text}`, milestone: true });
+  return seq;
+}
+function roomMessages(jobId) {
+  return db.prepare('SELECT seq, at, kind, from_id, to_id, text, ask_id, delivered_at FROM room_messages WHERE job_id = ? ORDER BY seq').all(jobId);
+}
+// Undelivered notes (tells and late answers) for a worker; delivering marks them read.
+function drainRoomInbox(jobId, workerId) {
+  const rows = db.prepare("SELECT seq, kind, from_id, text FROM room_messages WHERE job_id = ? AND to_id = ? AND delivered_at IS NULL AND kind IN ('tell','answer') ORDER BY seq").all(jobId, workerId);
+  if (rows.length) db.prepare(`UPDATE room_messages SET delivered_at = ? WHERE job_id = ? AND seq IN (${rows.map(() => '?').join(',')})`).run(new Date().toISOString(), jobId, ...rows.map((r) => r.seq));
+  return formatNotes(rows);
+}
+function roomCompletion(jobId) {
+  const rows = db.prepare("SELECT payload_json FROM worker_controls WHERE job_id = ? AND kind = 'finish'").all(jobId).map((r) => parseJson(r.payload_json));
+  return rows.find((c) => c?.status === 'blocked') || rows.find((c) => c?.status === 'completed') || null;
+}
+
+// One turn of one worker: a fresh or resumed native session, answer = final message.
+async function runRoomTurn(jobId, row, worker, prompt, { depth, limitMs }) {
+  const state = roomStates.get(jobId);
+  const history = executionsFor(jobId);
+  const resumeSessionId = history.filter((e) => e.node_id === worker.id && e.session_id).at(-1)?.session_id || null;
+  const executionId = randomUUID();
+  const paths = executionPaths({ dataDir, jobId, executionId, projectRoot: row.project_root || canonicalProjectRoot });
+  await mkdir(paths.execution, { recursive: true, mode: 0o700 });
+  await writeFile(paths.prompt, prompt, { mode: 0o600 });
+  const run = { execution_id: executionId, node_id: worker.id, placement: 'room', sequence: history.length + 1, depth,
+    status: 'running', result: null, error: null, error_category: null, session_id: null, resumed_from_session_id: resumeSessionId,
+    prompt_path: paths.prompt, paths: { execution: paths.execution, prompt: paths.prompt, stderr: paths.stderr }, started_at: new Date().toISOString() };
+  db.prepare('INSERT INTO node_executions VALUES(?,?,?,?,?)').run(executionId, jobId, worker.id, run.sequence, JSON.stringify(run));
+  state.stack.push(executionId); state.depth.set(executionId, depth); state.turns += 1;
+  db.prepare('UPDATE jobs SET active_execution_id = ? WHERE job_id = ?').run(executionId, jobId);
+  appendJobEvent(jobId, 'node.started', { nodeId: worker.id, payload: { adapter: worker.type, model: worker.model, execution_id: executionId, placement: 'room', depth } });
+  updateJob(jobId, { activity: `Running ${worker.name}` });
+  appendTranscriptEvent(jobId, worker.id, { kind: 'status', role: 'status', content: `Started ${worker.name}${depth ? ' (answering a teammate)' : ''}.`, execution_id: executionId });
+  const cli = worker.type;
+  const hook = liveHookCommand(workerQueenctl, cli);
+  try {
+    const result = await runAdapterWorker(cli, {
+      command: getAdapterCommand(cli), cwd: row.project_root || canonicalProjectRoot,
+      model: worker.model, effort: worker.effort || '', variant: worker.variant || '',
+      prompt, resumeSessionId, completionMode: 'text', getRecordedResult: () => null,
+      liveHookCommand: cli === 'claude' || cli === 'codex' ? hook : null,
+      stderrPath: paths.stderr, schemaPath: workerSchemaPath,
+      timeoutMs: limitMs || printTimeoutMs, timeoutLabel: limitMs ? `${Math.round(limitMs / 1000)}s` : printTimeout,
+      onSession: ({ sessionId }) => { run.session_id = sessionId; persistExecution(jobId, run); },
+      onActivity: (signal) => {
+        if (jobSelect.get(jobId)?.status !== 'running') return;
+        const described = { ...describeSignal(jobId, worker.id, signal), execution_id: executionId };
+        updateJob(jobId, { activity: `${worker.name}: ${described.display}`.slice(0, 300) });
+        maybePersistActivity(jobId, worker.id, described);
+      },
+      onDiagnostic: (signal) => { const d = { ...describeSignal(jobId, worker.id, signal), execution_id: executionId }; if (d.kind) persistDiagnostic(jobId, worker.id, d); },
+      onTranscript: (event) => appendTranscriptEvent(jobId, worker.id, { ...event, execution_id: executionId }),
+      onSpawn: (child) => trackChild(jobId, worker.id, child, executionId),
+      env: { ...prependPath(process.env, workerBinDir), QUEEN_JOB_ID: jobId, QUEEN_NODE_ID: worker.id, QUEEN_EXECUTION_ID: executionId,
+        QUEEN_JOB_DIR: paths.job_dir, QUEEN_ROOM: '1', QUEEN_ROOM_DEPTH: String(depth), QUEEN_TOKEN: workerToken(jobId), QUEEN_URL: `http://${host}:${port}` },
+    });
+    Object.assign(run, { status: 'succeeded', result: result.result, finished_at: new Date().toISOString() });
+    persistExecution(jobId, run);
+    appendTranscriptEvent(jobId, worker.id, { kind: 'result', role: 'assistant', content: result.result, milestone: true, execution_id: executionId });
+    appendJobEvent(jobId, 'node.completed', { nodeId: worker.id, payload: { execution_id: executionId, placement: 'room' } });
+    return { ok: true, text: result.result, executionId };
+  } catch (error) {
+    const message = scrubOpaqueTokens(error?.message || 'Worker process failed.', [worker.model]);
+    const category = error?.code || classifyError(message);
+    Object.assign(run, { status: 'failed', error: message, error_category: category, finished_at: new Date().toISOString() });
+    persistExecution(jobId, run);
+    appendTranscriptEvent(jobId, worker.id, { kind: 'status', role: 'status', content: `Turn failed: ${message}`, milestone: true, execution_id: executionId });
+    return { ok: false, error: message, category, executionId };
+  } finally {
+    untrackChild(jobId, worker.id);
+    state.stack.splice(state.stack.lastIndexOf(executionId), 1);
+    if (jobSelect.get(jobId)?.status === 'running') db.prepare('UPDATE jobs SET active_execution_id = ? WHERE job_id = ?').run(state.stack.at(-1) || null, jobId);
+  }
+}
+
+// queenctl ask: start (or join) an ask and return its id; the client long-polls for the answer.
+function roomAsk(jobId, { from, to, text, execution_id: askerExecution }) {
+  const row = jobSelect.get(jobId); const state = roomStates.get(jobId);
+  if (!row || row.mode !== 'room') return { status: 409, error: 'This job is not a team room.' };
+  if (row.status !== 'running' || !state) return { status: 409, error: 'The job is not running.' };
+  const roster = roomRoster(row); const target = roster.find((w) => w.id === to);
+  if (!roster.some((w) => w.id === from)) return { status: 400, error: `Unknown sender '${from}'.` };
+  if (!target) return { status: 404, error: `No teammate '${to}'. Teammates: ${roster.map((w) => w.id).join(', ')}.` };
+  if (to === from) return { status: 400, error: 'You cannot ask yourself.' };
+  if (typeof text !== 'string' || !text.trim() || text.length > ROOM_MESSAGE_LIMIT) return { status: 400, error: `Message must be nonempty text (max ${ROOM_MESSAGE_LIMIT} characters).` };
+  const key = `${from}|${to}|${text.trim()}`;
+  const cached = state.answered.get(key);
+  if (cached && Date.now() - cached.at < ROOM_CACHE_MS) return { status: 200, ask_id: cached.ask_id, cached: true };
+  for (const [askId, ask] of state.asks) if (ask.key === key && ask.status === 'pending') return { status: 200, ask_id: askId, joined: true };
+  const depth = (state.depth.get(askerExecution) ?? 0) + 1;
+  if (depth > ROOM_MAX_DEPTH) return { status: 409, error: `Nesting limit: you are answering a teammate's ask, and ${to} cannot be asked from inside it. Put what you need in your answer, or use queenctl tell.` };
+  const activeIds = new Set(state.stack.map((id) => executionsFor(jobId).find((e) => e.execution_id === id)?.node_id));
+  if (activeIds.has(to)) return { status: 409, error: `${to} is waiting on an answer right now (possibly yours), so it cannot take a question. Answer in your final message, or use queenctl tell ${to}.` };
+  const busy = state.busy.get(to);
+  if (busy) return { status: 409, error: `${to} is busy answering ${busy.from}. Use queenctl tell ${to} (it sees the note when it next works), or ask again later.` };
+  const askId = randomUUID();
+  const ask = { from, to, text: text.trim(), key, status: 'pending', answer: null, error: null, at: Date.now(), askerExecution };
+  state.asks.set(askId, ask); state.busy.set(to, { from, ask_id: askId });
+  addRoomMessage(jobId, { kind: 'ask', from, to, text: ask.text, askId, executionId: askerExecution });
+  ask.promise = (async () => {
+    const firstTurn = !executionsFor(jobId).some((e) => e.node_id === to && e.session_id);
+    const brief = firstTurn ? buildRoomBrief({ worker: target, roster, workOrder: row.work_order, workOrderPath: path.join(dataDir, 'jobs', jobId, 'snapshot', 'work-order.md'), jobId, starter: false, flow: roster.map((w) => w.id).join(' → ') }) : '';
+    const turn = await runRoomTurn(jobId, row, target, buildAskPrompt({ from, text: ask.text, notes: drainRoomInbox(jobId, to), brief }), { depth, limitMs: ROOM_ASK_LIMIT_MS });
+    state.busy.delete(to);
+    if (!turn.ok) { ask.status = 'failed'; ask.error = `${to} could not answer: ${turn.error}`; return; }
+    ask.status = 'answered'; ask.answer = turn.text;
+    state.answered.set(key, { at: Date.now(), ask_id: askId });
+    // An answer that arrives after the asker's turn ended reaches it as a note.
+    const askerStillWaiting = !askerExecution || state.stack.includes(askerExecution);
+    addRoomMessage(jobId, { kind: 'answer', from: to, to: from, text: turn.text, askId, executionId: turn.executionId, delivered: askerStillWaiting });
+  })();
+  return { status: 200, ask_id: askId };
+}
+async function roomAskResult(jobId, askId, waitMs) {
+  const ask = roomStates.get(jobId)?.asks.get(askId);
+  if (!ask) return { status: 404, error: 'Unknown ask (the job may have ended).' };
+  if (ask.status === 'pending') await Promise.race([ask.promise, new Promise((r) => setTimeout(r, Math.min(Math.max(waitMs, 0), 25_000)))]);
+  return { status: 200, ask_id: askId, state: ask.status, to: ask.to, ...(ask.status === 'answered' ? { answer: ask.answer } : {}), ...(ask.status === 'failed' ? { error: ask.error } : {}) };
+}
+function roomTell(jobId, { from, to, text }) {
+  const row = jobSelect.get(jobId);
+  if (!row || row.mode !== 'room') return { status: 409, error: 'This job is not a team room.' };
+  if (row.status !== 'running') return { status: 409, error: 'The job is not running.' };
+  const roster = roomRoster(row);
+  if (!roster.some((w) => w.id === from)) return { status: 400, error: `Unknown sender '${from}'.` };
+  if (!roster.some((w) => w.id === to) || to === from) return { status: 404, error: `No teammate '${to}'. Teammates: ${roster.map((w) => w.id).filter((id) => id !== from).join(', ')}.` };
+  if (typeof text !== 'string' || !text.trim() || text.length > ROOM_MESSAGE_LIMIT) return { status: 400, error: `Message must be nonempty text (max ${ROOM_MESSAGE_LIMIT} characters).` };
+  addRoomMessage(jobId, { kind: 'tell', from, to, text: text.trim() });
+  const state = roomStates.get(jobId);
+  const working = state && state.stack.some((id) => executionsFor(jobId).find((e) => e.execution_id === id)?.node_id === to);
+  return { status: 200, delivered: working ? 'live' : 'next-turn', message: working ? `${to} is working and sees the note at its next step.` : `${to} sees the note when it next works.` };
+}
+function roomRead(jobId, peer) {
+  const row = jobSelect.get(jobId);
+  if (!row || row.mode !== 'room') return { status: 409, error: 'This job is not a team room.' };
+  const last = executionsFor(jobId).filter((e) => e.node_id === peer && e.placement === 'room' && e.status === 'succeeded').at(-1);
+  return { status: 200, peer, message: last?.result || null };
+}
+
+// The room's driver: the starting worker holds the floor until someone completes the job.
+async function runRoom(jobId, row, chain, nodeRuns, beforeInput) {
+  roomStates.set(jobId, createRoomState());
+  try {
+    const roster = roomRoster(row); const starter = roster[0];
+    const jobDir = path.join(dataDir, 'jobs', jobId);
+    // AGY loads hooks from the directories it is given with --add-dir; the job record is one.
+    await mkdir(path.join(jobDir, '.agents'), { recursive: true, mode: 0o700 });
+    await writeFile(path.join(jobDir, '.agents', 'hooks.json'), agyHooksFile(liveHookCommand(workerQueenctl, 'agy')), { mode: 0o600 });
+    const fail = (error, errorCategory) => {
+      const i = Math.max(0, nodeRuns.findIndex((n) => n.status === 'running'));
+      stopJobFromNode(jobId, chain[i], nodeRuns, i, { error, errorCategory });
+      return null;
+    };
+    let prompt = buildRoomBrief({ worker: starter, roster, workOrder: row.work_order, workOrderPath: path.join(jobDir, 'snapshot', 'work-order.md'), jobId, starter: true, flow: roster.map((w) => w.id).join(' → ') });
+    if (beforeInput?.handoff) prompt += `\n\n## Before-run report\n\n${beforeInput.handoff}`;
+    let idleTurns = 0;
+    for (let turn = 1; turn <= ROOM_MAX_STARTER_TURNS; turn += 1) {
+      nodeRuns[0] = { ...nodeRuns[0], status: 'running', started_at: nodeRuns[0].started_at || new Date().toISOString() };
+      updateJob(jobId, { node_runs_json: JSON.stringify(nodeRuns) });
+      const result = await runRoomTurn(jobId, row, starter, prompt, { depth: 0, limitMs: 0 });
+      if (jobSelect.get(jobId)?.status !== 'running') return null;
+      const done = roomCompletion(jobId);
+      if (done?.status === 'blocked') {
+        nodeRuns[0].result = done.result;
+        return fail(scrubOpaqueTokens(`The team reported that it could not complete the work: ${done.result}`), 'worker_blocked');
+      }
+      if (done) {
+        // Every worker that took a turn is marked done; the others never spoke.
+        const spoke = new Set(executionsFor(jobId).filter((e) => e.placement === 'room').map((e) => e.node_id));
+        for (const n of nodeRuns) {
+          const last = executionsFor(jobId).filter((e) => e.node_id === n.id && e.placement === 'room').at(-1);
+          Object.assign(n, spoke.has(n.id) ? { status: 'succeeded', result: last?.result || null, execution_id: last?.execution_id, session_id: last?.session_id } : { status: 'skipped' });
+          if (spoke.has(n.id)) finishNodeTiming(n);
+        }
+        appendTranscriptEvent(jobId, starter.id, { kind: 'result', role: 'assistant', content: done.result, milestone: true });
+        return { nodeRuns, result: done.result };
+      }
+      if (!result.ok) return fail(`${starter.name}: ${result.error}`, result.category);
+      const notes = drainRoomInbox(jobId, starter.id);
+      if (notes) { prompt = notes; idleTurns = 0; continue; }
+      idleTurns += 1;
+      if (idleTurns > 2) return fail(`${starter.name} ended ${idleTurns} turns in a row without completing the job or getting new messages.`, 'room_stalled');
+      appendJobEvent(jobId, 'node.nudged', { nodeId: starter.id, payload: { placement: 'room' } });
+      prompt = ROOM_NUDGE;
+    }
+    return fail(`The room used its ${ROOM_MAX_STARTER_TURNS} turns for ${starter.name} without completing the job.`, 'room_turn_limit');
+  } finally {
+    roomStates.delete(jobId);
+  }
+}
+
 async function runJobOwned(jobId, claimedRoot) {
   let row = jobSelect.get(jobId);
   if (!row || row.status !== 'queued') return;
@@ -4055,13 +4268,18 @@ async function runJobOwned(jobId, claimedRoot) {
 
   const beforeInput=beforeWorker ? await runBeforeRun(jobId,beforeWorker,row.work_order,jobProjectRoot) : null;
   if(jobSelect.get(jobId)?.status !== 'running' || (beforeWorker && !beforeInput)) return;
-  let currentHandoff = null;
+  let currentHandoff = null, roomResult = null;
   const loop=parseJson(row.loop_snapshot_json);
   let loopState=parseJson(row.loop_state_json);
   let pass=1,repair=null;
   if(loopState) updateJob(jobId,{loop_state_json:JSON.stringify({...loopState,status:'running'})});
 
-  for (let i = 0; i < chain.length; i++) {
+  if (row.mode === 'room') {
+    const outcome = await runRoom(jobId, row, chain, nodeRuns, beforeInput);
+    if (!outcome || jobSelect.get(jobId)?.status !== 'running') return;
+    nodeRuns = outcome.nodeRuns; roomResult = outcome.result;
+    updateJob(jobId, { node_runs_json: JSON.stringify(nodeRuns), active_execution_id: null });
+  } else for (let i = 0; i < chain.length; i++) {
     const worker = chain[i];
     const isFinal = (i === chain.length - 1);
 
@@ -4391,7 +4609,7 @@ async function runJobOwned(jobId, claimedRoot) {
     }
   }
 
-  const finalResult = nodeRuns[nodeRuns.length - 1]?.result || null;
+  const finalResult = roomResult ?? (nodeRuns[nodeRuns.length - 1]?.result || null);
   // Load acceptance checks from snapshot
   let acceptanceChecks = [];
   if (row?.acceptance_checks_json) {
@@ -4655,7 +4873,7 @@ async function apiOwned(req, res) {
   }
   const workerJob = workerTokenJob(req);
   if (workerJob) {
-    const control = /^\/v1\/jobs\/([^/]+)\/nodes\/[^/]+\/(?:handoff|loop-complete|complete|before-run-decision)$/.exec(pathname);
+    const control = /^\/v1\/jobs\/([^/]+)\/(?:nodes\/[^/]+\/(?:handoff|loop-complete|complete|before-run-decision)|room\/(?:ask|tell|inbox))$/.exec(pathname);
     let ownControl = false;
     try { ownControl = req.method === 'POST' && Boolean(control) && decodeURIComponent(control[1]) === workerJob; } catch {}
     if (req.headers.origin || (req.method !== 'GET' && !ownControl)) {
@@ -5504,6 +5722,25 @@ async function apiOwned(req, res) {
     res.on('close', cleanup);
     res.on('error', cleanup);
     return;
+  }
+  const roomMatch = /^\/v1\/jobs\/([^/]+)\/room(?:\/(ask|tell|inbox|read)(?:\/([^/]+))?)?$/.exec(pathname);
+  if (roomMatch) {
+    let jobId; try { jobId = decodeURIComponent(roomMatch[1]); } catch { return send(res, 400, { error: 'Invalid URL parameters.' }); }
+    const row = jobSelect.get(jobId);
+    if (!row) return send(res, 404, { error: 'Job not found.' });
+    const [, , action, askId] = roomMatch;
+    let result;
+    if (!action && req.method === 'GET') result = { status: 200, job_id: jobId, mode: row.mode, team: roomRoster(row).map((w) => ({ id: w.id, name: w.name, type: w.type, summary: w.summary })), messages: roomMessages(jobId) };
+    else if (action === 'ask' && req.method === 'POST' && !askId) result = roomAsk(jobId, await readJson(req));
+    else if (action === 'ask' && req.method === 'GET' && askId) result = await roomAskResult(jobId, askId, Number(url.searchParams.get('wait') || 0) * 1000);
+    else if (action === 'tell' && req.method === 'POST') result = roomTell(jobId, await readJson(req));
+    else if (action === 'read' && req.method === 'GET') result = roomRead(jobId, url.searchParams.get('peer') || '');
+    else if (action === 'inbox' && req.method === 'POST') {
+      const body = await readJson(req);
+      const notes = row.mode === 'room' && row.status === 'running' && isValidWorkerId(body.node_id) ? drainRoomInbox(jobId, body.node_id) : '';
+      result = { status: 200, notes, hook_output: body.hook ? hookOutput(body.hook, notes) : undefined };
+    } else result = { status: 405, error: 'Unsupported room request.' };
+    const { status, ...payload } = result; return send(res, status, payload);
   }
   const controlMatch=/^\/v1\/jobs\/([^/]+)\/nodes\/([^/]+)\/(handoff|loop-complete|complete|before-run-decision)$/.exec(pathname);
   if(req.method === 'POST' && controlMatch) {

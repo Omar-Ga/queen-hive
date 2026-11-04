@@ -620,8 +620,10 @@ test('a job row from before workflows stays readable', async (t) => {
   assert.match(queued.error, /predates workflows/);
   // Schema migrations are counted in user_version, so each runs once.
   const check = new DatabaseSync(path.join(root, 'state', 'queen.sqlite'), { readOnly: true });
-  assert.equal(check.prepare('PRAGMA user_version').get().user_version, 1);
+  assert.equal(check.prepare('PRAGMA user_version').get().user_version, 2);
   assert.ok(check.prepare('PRAGMA table_info(jobs)').all().some((column) => column.name === 'pruned_at'), 'old databases catch up');
+  assert.ok(check.prepare('PRAGMA table_info(jobs)').all().some((column) => column.name === 'mode'), 'jobs carry the workflow mode');
+  assert.ok(check.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'room_messages'").get(), 'team-room message log exists');
   check.close();
 });
 

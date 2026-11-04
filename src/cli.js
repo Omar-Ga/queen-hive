@@ -54,6 +54,8 @@ function usage() {
     '  queenctl acceptance <job-id>\n' +
     '  queenctl executions <job-id>\n' +
     '  queenctl execution <job-id> <execution-id>\n' +
+    '  queenctl room <job-id>                      (show a team-room conversation)\n' +
+    '  queenctl peers | ask <teammate> "<message>" | tell <teammate> "<message>" | read <teammate>   (inside a team-room job; -f <file> for ask/tell)\n' +
     '  queenctl handoff "<text>" [--job <id>] [--node <id>]\n' +
     '  queenctl complete "<summary>" [--blocked] [scope flags]\n' +
     '  queenctl complete -f <file> [--blocked] [scope flags]\n' +
@@ -476,6 +478,62 @@ try {
     });
 
     process.stdout.write(`${JSON.stringify({ ok: true, ...(receipt.execution_id ? { execution_id: receipt.execution_id } : {}) })}\n`);
+  } else if (command === 'room' && args[0] === 'inbox') {
+    // Live-delivery hook, run by the worker CLI between steps. It must never break the
+    // worker's step: any failure prints the CLI's "nothing to add" output and exits 0.
+    const hookIndex = args.indexOf('--hook');
+    const hook = hookIndex >= 0 ? args[hookIndex + 1] : null;
+    const empty = hook === 'agy' ? '{}' : '';
+    try {
+      const jobId = process.env.QUEEN_JOB_ID; const nodeId = process.env.QUEEN_NODE_ID;
+      if (!jobId || !nodeId || !process.env.QUEEN_ROOM) { process.stdout.write(empty); }
+      else {
+        const data = await request(`/v1/jobs/${encodeURIComponent(jobId)}/room/inbox`, { method: 'POST', timeoutMs: 5_000,
+          headers: { 'content-type': 'application/json' }, body: JSON.stringify({ node_id: nodeId, hook }) });
+        process.stdout.write(hook ? (data.hook_output || empty) : (data.notes || ''));
+      }
+    } catch { process.stdout.write(empty); }
+  } else if (command === 'ask' || command === 'tell' || command === 'read' || command === 'peers' || command === 'room') {
+    const jobId = command === 'room' ? args[0] : process.env.QUEEN_JOB_ID;
+    if (!jobId) throw new Error(command === 'room' ? 'Usage: queenctl room <job-id>' : `queenctl ${command} works inside a team-room job (QUEEN_JOB_ID is not set).`);
+    const roomPath = `/v1/jobs/${encodeURIComponent(jobId)}/room`;
+    if (command === 'room' || command === 'peers') {
+      const data = await request(roomPath);
+      if (command === 'peers') {
+        for (const w of data.team || []) if (w.id !== process.env.QUEEN_NODE_ID) process.stdout.write(`${w.id}\t${w.name}${w.summary ? `\t${w.summary}` : ''}\n`);
+      } else {
+        for (const m of data.messages || []) process.stdout.write(`${m.at.slice(11, 19)}  ${m.from_id}${m.to_id ? ` -> ${m.to_id}` : ''} [${m.kind}]\n${m.text.replace(/^/gm, '    ')}\n`);
+      }
+    } else if (command === 'read') {
+      if (!args[0]) throw new Error('Usage: queenctl read <teammate>');
+      const data = await request(`${roomPath}/read?peer=${encodeURIComponent(args[0])}`);
+      process.stdout.write(`${data.message || `(${args[0]} has not said anything yet)`}\n`);
+    } else {
+      const [peer, ...rest] = args;
+      let text = rest.join(' ');
+      const fileIndex = rest.findIndex((a) => a === '-f' || a === '--file');
+      if (fileIndex >= 0) {
+        if (!rest[fileIndex + 1]) throw new Error(`Usage: queenctl ${command} <teammate> -f <file>`);
+        text = await readFile(path.resolve(process.cwd(), rest[fileIndex + 1]), 'utf8');
+      }
+      if (!peer || !text.trim()) throw new Error(`Usage: queenctl ${command} <teammate> "<message>" (or -f <file>)`);
+      const from = process.env.QUEEN_NODE_ID;
+      const body = JSON.stringify({ from, to: peer, text: text.trim(), execution_id: process.env.QUEEN_EXECUTION_ID });
+      if (command === 'tell') {
+        const data = await request(`${roomPath}/tell`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+        process.stdout.write(`${data.message}\n`);
+      } else {
+        // Start (or join) the ask, then long-poll: an answer can take minutes, and
+        // rerunning the same ask joins the pending one instead of asking twice.
+        const started = await request(`${roomPath}/ask`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+        process.stderr.write(`Asked ${peer}${started.joined ? ' (joined your pending ask)' : started.cached ? ' (answered a moment ago; cached)' : ''}; waiting for the answer...\n`);
+        for (;;) {
+          const state = await request(`${roomPath}/ask/${encodeURIComponent(started.ask_id)}?wait=25`, { timeoutMs: 40_000 });
+          if (state.state === 'answered') { process.stdout.write(`${state.answer}\n`); break; }
+          if (state.state === 'failed') throw new Error(state.error || `${peer} could not answer.`);
+        }
+      }
+    }
   } else {
     usage();
   }
