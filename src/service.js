@@ -5316,6 +5316,8 @@ async function apiOwned(req, res) {
       name: String(workflow.name || defaultRaw.name).slice(0, 100),
       version: (defaultRaw.version || 0) + 1,
       active: true,
+      // Legacy single-workflow clients never send a mode: keep the stored one.
+      mode: defaultRaw.mode === 'room' ? 'room' : 'chain',
       nodes: savedNodes,
       edges: savedEdges,
       before_run: savedBeforeRun,
