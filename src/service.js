@@ -313,7 +313,20 @@ function persistExecution(jobId, run) {
  if(previous && previous.status !== 'running' && run.status === 'running') run={...run,status:previous.status,error:previous.error,error_category:previous.error_category,finished_at:previous.finished_at,duration_ms:previous.duration_ms};
  db.prepare('UPDATE node_executions SET run_json = ? WHERE execution_id = ? AND job_id = ?').run(JSON.stringify(run),run.execution_id,jobId);
 }
+// Token use is summed per execution across its invocations (nudges, retries).
+function usageRecorder(jobId, run) {
+  return (u) => {
+    const t = run.usage || { input: 0, cached: 0, output: 0, turns: 0 };
+    run.usage = { input: t.input + (u.input || 0), cached: t.cached + (u.cached || 0), output: t.output + (u.output || 0), turns: t.turns + 1 };
+    persistExecution(jobId, run);
+  };
+}
 function parseJson(value, fallback=null) { try { return value ? JSON.parse(value) : fallback; } catch { return fallback; } }
+function sumUsage(executions) {
+  const total = { input: 0, cached: 0, output: 0, turns: 0 };
+  for (const e of executions) if (e.usage) for (const k of Object.keys(total)) total[k] += e.usage[k] || 0;
+  return total;
+}
 function executionSummary({result,handoff,...execution}) { return execution; }
 function jobRuntime(row) {
  const executions=executionsFor(row.job_id);
@@ -323,7 +336,7 @@ function jobRuntime(row) {
  const skipped=parseJson(row.before_run_skip_json);
  const before=skipped ? {id:skipped.id,name:skipped.name,status:'skipped',skipped_at_submission:true,reason:'Skipped at submission (--skip-before-run).'} : beforeSnapshot ? {...(beforeRun || {id:beforeSnapshot.id,name:beforeSnapshot.name,status:['queued','running'].includes(row.status) ? 'pending' : 'skipped'}),
    staged_decision:staged?.decision || null,staged_report:beforeRun?.decision ? null : staged?.report || null} : null;
- return {before_run:before,executions:executions.map(executionSummary), active_execution_id:row.active_execution_id || null, loop:parseJson(row.loop_state_json), workflow_version:row.workflow_version || null,
+ return {before_run:before,usage:sumUsage(executions),executions:executions.map(executionSummary), active_execution_id:row.active_execution_id || null, loop:parseJson(row.loop_state_json), workflow_version:row.workflow_version || null,
  job_dir:path.join(dataDir,'jobs',row.job_id),workspace_path:workspacePath(row.project_root || canonicalProjectRoot,row.job_id),...(row.from_job_id ? {from_job_id:row.from_job_id} : {}),...(row.pruned_at ? {pruned_at:row.pruned_at} : {})};
 }
 const MAX_TRANSCRIPT_EVENTS = 500;
@@ -3961,6 +3974,7 @@ async function runBeforeRun(jobId, worker, workOrder, projectRoot) {
       env:{...prependPath(process.env,workerBinDir),...context.env,QUEEN_JOB_ID:jobId,QUEEN_NODE_ID:worker.id,
         QUEEN_TOKEN:workerToken(jobId),QUEEN_URL:`http://${host}:${port}`},
       onSession:({sessionId})=>{run.session_id=sessionId;persistExecution(jobId,run);},
+      onUsage:usageRecorder(jobId,run),
       onSpawn:child=>trackChild(jobId,worker.id,child,executionId),
       onTranscript:event=>appendTranscriptEvent(jobId,worker.id,{...event,execution_id:executionId}),
       onActivity:signal=>{if(!active()) return;const described={...describeSignal(jobId,worker.id,signal),execution_id:executionId};updateJob(jobId,{activity:`${worker.name}: ${described.display}`.slice(0,300)});maybePersistActivity(jobId,worker.id,described);},
@@ -4002,6 +4016,14 @@ async function runBeforeRun(jobId, worker, workOrder, projectRoot) {
 // One in-memory broker state per running room job. Turns run one at a time: the
 // starting worker holds the floor; a teammate runs only while a worker waits on its ask.
 const roomStates = new Map();
+// Token balance for a room: work tokens (uncached input + output) all workers have spent on the job.
+// 0 turns the budget off. At 75% the starter gets one note, at 100% new asks are refused.
+const ROOM_TOKEN_BUDGET = (() => { const v = Number(process.env.QUEEN_ROOM_TOKEN_BUDGET ?? 0); return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0; })();
+function roomSpend(jobId) {
+  const byWorker = {};
+  for (const e of executionsFor(jobId)) if (e.placement === 'room' && e.usage) { const w = byWorker[e.node_id] ||= { work: 0, turns: 0 }; w.work += Math.max(0, e.usage.input - e.usage.cached) + e.usage.output; w.turns += e.usage.turns; }
+  return { by_worker: byWorker, work: Object.values(byWorker).reduce((n, w) => n + w.work, 0), budget: ROOM_TOKEN_BUDGET || null };
+}
 const ROOM_ASK_LIMIT_MS = (() => { const v = Number(process.env.QUEEN_ROOM_ASK_TIMEOUT_MS ?? 900_000); return Number.isFinite(v) && v >= 0 ? v : 900_000; })();
 const ROOM_CACHE_MS = 600_000;
 const ROOM_MAX_STARTER_TURNS = (() => { const v = Number(process.env.QUEEN_ROOM_MAX_TURNS ?? 12); return Number.isInteger(v) && v > 0 ? v : 12; })();
@@ -4062,6 +4084,7 @@ async function runRoomTurn(jobId, row, worker, prompt, { depth, limitMs }) {
       stderrPath: paths.stderr, schemaPath: workerSchemaPath,
       timeoutMs: limitMs || printTimeoutMs, timeoutLabel: limitMs ? `${Math.round(limitMs / 1000)}s` : printTimeout,
       onSession: ({ sessionId }) => { run.session_id = sessionId; persistExecution(jobId, run); },
+      onUsage: usageRecorder(jobId, run),
       onActivity: (signal) => {
         if (jobSelect.get(jobId)?.status !== 'running') return;
         const described = { ...describeSignal(jobId, worker.id, signal), execution_id: executionId };
@@ -4107,6 +4130,14 @@ function roomAsk(jobId, { from, to, text, execution_id: askerExecution }) {
   const cached = state.answered.get(key);
   if (cached && Date.now() - cached.at < ROOM_CACHE_MS) return { status: 200, ask_id: cached.ask_id, cached: true };
   for (const [askId, ask] of state.asks) if (ask.key === key && ask.status === 'pending') return { status: 200, ask_id: askId, joined: true };
+  if (ROOM_TOKEN_BUDGET) {
+    const { work } = roomSpend(jobId);
+    if (work >= ROOM_TOKEN_BUDGET) return { status: 409, error: `The team's token budget is used up (${work} of ${ROOM_TOKEN_BUDGET}). Do not ask more questions: finish with what you have (queenctl complete, or --blocked if it is not good enough).` };
+    if (work >= ROOM_TOKEN_BUDGET * 0.75 && !state.budgetWarned) {
+      state.budgetWarned = true;
+      addRoomMessage(jobId, { kind: 'tell', from: 'queen', to: roster[0].id, text: `Token budget: the team has used ${work} of ${ROOM_TOKEN_BUDGET} tokens. Ask only what is essential and wrap up soon.` });
+    }
+  }
   const depth = (state.depth.get(askerExecution) ?? 0) + 1;
   if (depth > ROOM_MAX_DEPTH) return { status: 409, error: `Nesting limit: you are answering a teammate's ask, and ${to} cannot be asked from inside it. Put what you need in your answer, or use queenctl tell.` };
   const activeIds = new Set(state.stack.map((id) => executionsFor(jobId).find((e) => e.execution_id === id)?.node_id));
@@ -4375,6 +4406,7 @@ async function runJobOwned(jobId, claimedRoot) {
         getRecordedResult: () => recordedWorkerResult(jobId,executionId,loop?.source === worker.id),
         stderrPath: context.paths.stderr,
         onSession: ({sessionId}) => { nodeRuns[i].session_id=sessionId;persistExecution(jobId,nodeRuns[i]); },
+        onUsage: usageRecorder(jobId, nodeRuns[i]),
         schemaPath: workerSchemaPath,
         timeoutMs: printTimeoutMs,
         timeoutLabel: printTimeout,
@@ -5732,7 +5764,7 @@ async function apiOwned(req, res) {
     if (!row) return send(res, 404, { error: 'Job not found.' });
     const [, , action, askId] = roomMatch;
     let result;
-    if (!action && req.method === 'GET') result = { status: 200, job_id: jobId, mode: row.mode, team: roomRoster(row).map((w) => ({ id: w.id, name: w.name, type: w.type, summary: w.summary })), messages: roomMessages(jobId) };
+    if (!action && req.method === 'GET') result = { status: 200, job_id: jobId, mode: row.mode, team: roomRoster(row).map((w) => ({ id: w.id, name: w.name, type: w.type, summary: w.summary })), messages: roomMessages(jobId), spend: roomSpend(jobId) };
     else if (action === 'ask' && req.method === 'POST' && !askId) result = roomAsk(jobId, await readJson(req));
     else if (action === 'ask' && req.method === 'GET' && askId) result = await roomAskResult(jobId, askId, Number(url.searchParams.get('wait') || 0) * 1000);
     // A note sent with the service token (the user or the Queen) comes from 'queen'.

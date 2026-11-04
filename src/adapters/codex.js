@@ -130,7 +130,7 @@ function codexToolDetails(item) {
 
 const CODEX_TOOL_ITEMS = new Set(['command_execution', 'file_change', 'mcp_tool_call', 'web_search']);
 
-export function runCodex({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath, liveHookCommand }) {
+export function runCodex({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath, liveHookCommand }) {
   return new Promise((resolve, reject) => {
     let child;
     const reasoningEffort = String(effort || CODEX_DEFAULT_EFFORT).trim().toLowerCase() || CODEX_DEFAULT_EFFORT;
@@ -164,6 +164,8 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
       catch { protocolError = 'Codex emitted malformed JSON event output.'; return; }
       if (event.type === 'thread.started') {
         session.observe(event.thread_id);
+      } else if (event.type === 'turn.completed' && event.usage) {
+        onUsage?.({ input: event.usage.input_tokens || 0, cached: event.usage.cached_input_tokens || 0, output: event.usage.output_tokens || 0 });
       } else if (event.type === 'turn.failed' || event.type === 'error') {
         streamError = event.error?.message || event.message || 'Native turn failed.';
       } else if (event.type === 'item.completed' && event.item) {

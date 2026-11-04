@@ -109,7 +109,7 @@ function toolResultText(content) {
   return content.map((part) => (typeof part?.text === 'string' ? part.text : '')).filter(Boolean).join('\n');
 }
 
-export function runClaude({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath, liveHookCommand }) {
+export function runClaude({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath, liveHookCommand }) {
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -177,6 +177,8 @@ export function runClaude({ command, cwd, model, effort, prompt, schemaPath, tim
         onActivity?.({ kind: 'step' });
       } else if (event.type === 'result') {
         finalResult = event;
+        const u = event.usage;
+        if (u) onUsage?.({ input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), cached: u.cache_read_input_tokens || 0, output: u.output_tokens || 0 });
       }
     };
 

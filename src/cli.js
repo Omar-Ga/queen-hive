@@ -521,6 +521,7 @@ try {
         for (const w of data.team || []) if (w.id !== process.env.QUEEN_NODE_ID) process.stdout.write(`${w.id}\t${w.name}${w.summary ? `\t${w.summary}` : ''}\n`);
       } else {
         for (const m of data.messages || []) process.stdout.write(`${m.at.slice(11, 19)}  ${m.from_id}${m.to_id ? ` -> ${m.to_id}` : ''} [${m.kind}]\n${m.text.replace(/^/gm, '    ')}\n`);
+        if (data.spend) process.stdout.write(`\nTokens spent (uncached input + output): ${data.spend.work}${data.spend.budget ? ` of ${data.spend.budget}` : ''} — ${Object.entries(data.spend.by_worker).map(([id, w]) => `${id} ${w.work}`).join(', ') || 'none yet'}\n`);
       }
     } else if (command === 'read') {
       if (!args[0]) throw new Error('Usage: queenctl read <teammate>');

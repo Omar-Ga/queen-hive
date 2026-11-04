@@ -31,6 +31,12 @@ if (id === 'lead') {
     const notes = q('room', 'inbox');
     q('complete', 'Heard: ' + notes); say('done');
   }
+  else if (mode === 'budget') {
+    q('ask', 'helper', 'First question?');
+    let refused = '';
+    try { q('ask', 'helper', 'Second question?'); } catch (error) { refused = String(error.stderr); }
+    q('complete', 'Refused: ' + refused); say('done');
+  }
   else if (mode === 'handoff') {
     try { q('handoff', 'not in a room'); } catch (error) { appendFileSync(process.env.CAPTURE_DIR + '/handoff-error.txt', String(error.stderr)); }
     q('complete', 'done anyway'); say('done');
@@ -46,7 +52,7 @@ if (id === 'lead') {
 } else if (id === 'helper') {
   say(prompt.includes('Thanks, noted.') ? 'Got your note.' : 'The answer is 4.');
 }
-emit({ type: 'turn.completed' });
+emit({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 400, output_tokens: 50 } });
 `;
 
 async function setup(t, env = {}) {
@@ -98,6 +104,8 @@ test('team room: workers ask, tell, read and complete through Queen', async (t) 
   assert.deepEqual(room.team.map((w) => w.id), ['lead', 'helper']);
   assert.equal(room.messages[2].delivered_at, null, 'the note waits for the idle helper');
   assert.ok(job.executions.every((e) => e.placement === 'room'));
+  assert.deepEqual(job.executions[0].usage, { input: 1000, cached: 400, output: 50, turns: 1 }, 'token use is recorded per execution');
+  assert.equal(job.usage.input, 2000); assert.equal(job.usage.turns, 2);
   assert.equal(await stat(path.join(fx.project, '.queen')).then(() => true, () => false), false, 'a room writes no workspace folder into the project');
 });
 
@@ -159,4 +167,14 @@ test('team room: the user or Queen can send a note into a running room', async (
   assert.match(job.result, /Heard: \[Note from queen\]: Requirement changed: use base 3\./);
   const room = (await fx.request(`/v1/jobs/${jobId}/room`)).body;
   assert.ok(room.messages[0].delivered_at, 'the drained note is marked delivered');
+});
+
+test('team room: a token budget refuses new asks once the team has spent it', async (t) => {
+  const fx = await setup(t, { ROOM_FAKE: 'budget', QUEEN_ROOM_TOKEN_BUDGET: '500' });
+  const { job, turns } = await runJob(fx);
+  assert.equal(job.status, 'succeeded', JSON.stringify(job.error));
+  assert.match(job.result, /Refused: .*token budget is used up \(650 of 500\)/s);
+  assert.deepEqual(turns.map((x) => x.id), ['lead', 'helper'], 'the refused ask never started a turn');
+  const room = (await fx.request(`/v1/jobs/${job.job_id}/room`)).body;
+  assert.equal(room.spend.budget, 500); assert.ok(room.spend.work >= 650); assert.equal(room.spend.by_worker.helper.work, 650);
 });
