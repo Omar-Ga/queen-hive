@@ -388,6 +388,14 @@ const MIGRATIONS = [
   if (!jobColumns.has('project_root')) db.exec('ALTER TABLE jobs ADD COLUMN project_root TEXT');
   db.prepare('UPDATE jobs SET project_root = ? WHERE project_root IS NULL').run(canonicalProjectRoot);
   },
+  // 2: team-room jobs: the frozen workflow mode, and the room's message log.
+  () => {
+    db.exec("ALTER TABLE jobs ADD COLUMN mode TEXT NOT NULL DEFAULT 'chain'");
+    db.exec(`CREATE TABLE IF NOT EXISTS room_messages(
+      job_id TEXT NOT NULL, seq INTEGER NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL,
+      from_id TEXT NOT NULL, to_id TEXT, text TEXT NOT NULL, ask_id TEXT, execution_id TEXT, delivered_at TEXT,
+      PRIMARY KEY(job_id, seq))`);
+  },
 ];
 for (let version = db.prepare('PRAGMA user_version').get().user_version; version < MIGRATIONS.length; version += 1) {
   MIGRATIONS[version]();
@@ -446,6 +454,7 @@ function readWorkflowsCollection() {
       edges: Array.isArray(w.edges) ? w.edges : [],
       before_run: w.before_run ?? null,
       after_run: Array.isArray(w.after_run) ? w.after_run : [],
+      mode: w.mode === 'room' ? 'room' : 'chain',
     });
   }
   if (!seen.has(parsed.defaultId)) return null;
@@ -2188,8 +2197,10 @@ function listedJobs({ status = null, limit = 100 } = {}) {
 const restartRunningJobs = db.prepare("SELECT job_id FROM jobs WHERE status = 'running'").all().map((r) => r.job_id);
 
 function validateLinearChain(workflow, options = {}) {
+ if (workflow?.mode !== undefined && !WORKFLOW_MODES.includes(workflow.mode)) return {valid:false,error:`Workflow mode must be one of: ${WORKFLOW_MODES.join(', ')}.`};
  if (!workflow || !Array.isArray(workflow.edges)) return validateForwardChain(workflow, options);
  const loops=workflow.edges.filter(e => e?.kind === 'loop');
+ if (workflow.mode === 'room' && loops.length) return {valid:false,error:'A team-room workflow has no repair loop: teammates ask each other for fixes directly. Remove the loop connection or use chain mode.'};
  if (loops.length > 1) return {valid:false,error:'Only one repair loop is allowed.'};
  if (workflow.edges.some(e => e?.kind !== undefined && e.kind !== 'loop')) return {valid:false,error:'Unknown connection kind.'};
  const result=validateForwardChain({...workflow,edges:workflow.edges.filter(e => e?.kind !== 'loop')}, options);
@@ -2211,6 +2222,8 @@ function validateLinearChain(workflow, options = {}) {
  for (const worker of result.chain.slice(targetIndex,sourceIndex+1)) if (!getAdapter(worker.type)?.metadata?.().supportsResume) return {valid:false,error:`Worker '${worker.name}' adapter cannot resume repair sessions.`};
  return {...result,loop:{...edge,id:edge.id || `${edge.source}-${edge.target}`,max_passes:maxPasses,acceptance_checks:checks.checks,target_index:targetIndex,source_index:sourceIndex}};
 }
+// chain: workers run in order and pass handoffs; room: workers talk to each other (src/room.js).
+const WORKFLOW_MODES = ['chain', 'room'];
 function savedEdge(edge) {
  const base={id:String(edge.id || `${edge.source}-${edge.target}`).slice(0,100),source:String(edge.source),target:String(edge.target)};
  return edge.kind === 'loop' ? {...base,kind:'loop',criteria:edge.criteria,max_passes:edge.max_passes ?? 3,acceptance_checks:validateAcceptanceChecks(edge.acceptance_checks).checks} : base;
@@ -4809,7 +4822,8 @@ async function apiOwned(req, res) {
     const nodes = Array.isArray(input.nodes) ? input.nodes : [];
     const edges = Array.isArray(input.edges) ? input.edges : [];
     const afterRunInput = Array.isArray(input.after_run) ? input.after_run : [];
-    const candidate = { id, name, nodes, edges };
+    const mode = input.mode === undefined ? 'chain' : input.mode;
+    const candidate = { id, name, nodes, edges, mode };
     const validation = validateLinearChain(candidate, { modelOptional: true });
     if (!validation.valid) return send(res, 400, { error: validation.error });
     const chainIds = new Set(validation.chain.map((w) => String(w.id)));
@@ -4821,7 +4835,7 @@ async function apiOwned(req, res) {
     const savedNodes = await saveWorkflowNodesToManifests(id, nodes);
     const savedAfterRun = await saveAfterRunToManifests(id, afterValidation.workers);
     const savedEdges = edges.map(savedEdge);
-    const saved = { id, name, version: 1, active: true, nodes: savedNodes, edges: savedEdges, before_run: savedBeforeRun, after_run: savedAfterRun };
+    const saved = { id, name, version: 1, active: true, mode, nodes: savedNodes, edges: savedEdges, before_run: savedBeforeRun, after_run: savedAfterRun };
     collection.workflows.push(saved);
     writeWorkflowsCollection(collection);
     return send(res, 201, { workflow: await getEffectiveWorkflow(id), default_id: collection.defaultId });
@@ -4866,7 +4880,8 @@ async function apiOwned(req, res) {
     const afterRunInput = input.after_run !== undefined
       ? input.after_run
       : await refreshEmbeddedAfterRunFromManifests(workflowId, existing.after_run);
-    const candidate = { id: workflowId, name, nodes, edges };
+    const mode = input.mode !== undefined ? input.mode : (existing.mode || 'chain');
+    const candidate = { id: workflowId, name, nodes, edges, mode };
     const versionError=workflowVersionError(body,existing,candidate);
     if(versionError) return send(res,409,{error:versionError,current_version:existing.version});
     const validation = validateLinearChain(candidate, { modelOptional: true });
@@ -4915,7 +4930,7 @@ async function apiOwned(req, res) {
       }));
     const savedEdges = edges.map(savedEdge);
     const prevAfterRun = Array.isArray(existing.after_run) ? existing.after_run : [];
-    const saved = { id: workflowId, name, version: (existing.version || 0) + 1, active: true, nodes: savedNodes, edges: savedEdges, before_run: savedBeforeRun, after_run: savedAfterRun };
+    const saved = { id: workflowId, name, version: (existing.version || 0) + 1, active: true, mode, nodes: savedNodes, edges: savedEdges, before_run: savedBeforeRun, after_run: savedAfterRun };
     collection.workflows = collection.workflows.map((w) => (w.id === workflowId ? saved : w));
     writeWorkflowsCollection(collection);
     try { syncAfterRunBaselinesOnSave(workflowId, prevAfterRun, savedAfterRun); } catch {}
@@ -5419,15 +5434,15 @@ async function apiOwned(req, res) {
         job_id, submission_id, work_order, profile_instructions, status, activity, created_at, updated_at,
         chain_snapshot_json, node_runs_json, project_root,
         acceptance_checks_json, acceptance_status, workflow_id, workflow_name,
-        before_run_snapshot_json, after_run_snapshot_json, after_run_runs_json,loop_snapshot_json,loop_state_json,workflow_version,before_run_skip_json,from_job_id
-      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        before_run_snapshot_json, after_run_snapshot_json, after_run_runs_json,loop_snapshot_json,loop_state_json,workflow_version,before_run_skip_json,from_job_id,mode
+      ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       jobId, submissionId, body.work_order, chain[0].instructions, 'queued', `Queued for ${beforeRunSnapshot?.name || chain[0].name}`, now, now,
       JSON.stringify(chain), JSON.stringify(initialNodeRuns), projectRoot,
       JSON.stringify(acceptanceChecks.checks || []), acceptanceStatus, selectedRaw.id, selectedRaw.name,
       beforeRunSnapshot ? JSON.stringify(beforeRunSnapshot) : null, JSON.stringify(afterRunSnapshot), null,validation.loop ? JSON.stringify(validation.loop) : null,
       validation.loop ? JSON.stringify({...validation.loop,pass:1,status:'pending',rounds:[],latest_findings:null}) : null,currentWorkflow.version,
-      beforeRunSkip ? JSON.stringify(beforeRunSkip) : null, fromJobId
+      beforeRunSkip ? JSON.stringify(beforeRunSkip) : null, fromJobId, currentWorkflow.mode === 'room' ? 'room' : 'chain'
     );
     jobAccepted = true;
     appendJobEvent(jobId, 'job.accepted', {

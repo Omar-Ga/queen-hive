@@ -1,4 +1,5 @@
 import { resolveWorkerCompletion } from './completion.js';
+import { codexHookConfig } from '../room.js';
 import { describeStop, killProcessTree, superviseWorker } from '../proc.js';
 import { trackSession } from './session.js';
 import { execCli, spawnCli } from '../platform.js';
@@ -129,7 +130,7 @@ function codexToolDetails(item) {
 
 const CODEX_TOOL_ITEMS = new Set(['command_execution', 'file_change', 'mcp_tool_call', 'web_search']);
 
-export function runCodex({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath }) {
+export function runCodex({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath, liveHookCommand }) {
   return new Promise((resolve, reject) => {
     let child;
     const reasoningEffort = String(effort || CODEX_DEFAULT_EFFORT).trim().toLowerCase() || CODEX_DEFAULT_EFFORT;
@@ -137,6 +138,7 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
       const args = ['exec', '--sandbox', 'danger-full-access'];
       if (resumeSessionId) args.push('resume');
       args.push('--skip-git-repo-check', '--json', '--model', model || CODEX_DEFAULT_MODEL, '--config', `model_reasoning_effort=${reasoningEffort}`, ...(!getRecordedResult ? ['--output-schema', schemaPath] : []));
+      if (liveHookCommand) args.push('--config', codexHookConfig(liveHookCommand));
       if (resumeSessionId) args.push(resumeSessionId);
       args.push('-');
       child = spawnCli(command, args, { cwd, env: env || process.env, shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -224,7 +226,7 @@ export function runCodex({ command, cwd, model, effort, prompt, schemaPath, time
       let candidate;
       try { candidate = finalText === null ? undefined : JSON.parse(finalText); } catch { /* CLI submission owns the report. */ }
       let result;
-      try { result = resolveWorkerCompletion(candidate, getRecordedResult, completionMode); }
+      try { result = resolveWorkerCompletion(candidate, getRecordedResult, completionMode, finalText ?? undefined); }
       catch (error) { return reject(error); }
       if (finalText === null && !result) return reject(new Error('Codex did not emit a final assistant result.'));
       if (!result || !['completed', 'blocked'].includes(result.status) || typeof result.result !== 'string' || !result.result.trim()) {
