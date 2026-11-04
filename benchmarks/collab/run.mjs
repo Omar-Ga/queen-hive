@@ -11,7 +11,7 @@ import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { here, scoreSolution } from './lib.mjs';
-import { ARMS } from './arms.mjs';
+import { ARMS, TIER_OF_MODEL } from './arms.mjs';
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : fallback; };
 const outDir = path.resolve(arg('out', ''));
@@ -115,9 +115,12 @@ async function runOne(service, { taskId, armId, rep }) {
     for (const k of Object.keys(w)) w[k] += e.usage?.[k] || 0;
   }
   const usage = job.usage || { input: 0, cached: 0, output: 0, turns: 0 };
+  const tiers = { smart: 0, cheap: 0 };
+  const typeOf = Object.fromEntries((arm.workflow(label).nodes || []).map((n) => [n.id, n.type]));
+  for (const [id, u] of Object.entries(byWorker)) tiers[TIER_OF_MODEL[typeOf[id]] || 'smart'] += Math.max(0, u.input - u.cached) + u.output;
   const record = { label, task: taskId, arm: armId, rep, job_id: jobId, status: job.status, error: job.error || null, seconds,
     passed: score.passed, total: score.total, score: score.passed / score.total, perfect: score.passed === score.total,
-    usage, work_tokens: usage.input - usage.cached + usage.output, by_worker: byWorker, executions: (job.executions || []).length, failures: score.failures };
+    usage, work_tokens: usage.input - usage.cached + usage.output, by_worker: byWorker, tiers, executions: (job.executions || []).length, failures: score.failures };
   await appendFile(path.join(outDir, 'results.jsonl'), JSON.stringify(record) + '\n');
   console.log(`${label.padEnd(24)} ${job.status.padEnd(10)} ${String(score.passed).padStart(3)}/${score.total}  ${String(seconds).padStart(5)}s  work=${record.work_tokens}  turns=${usage.turns}`);
   return record;

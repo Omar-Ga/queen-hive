@@ -21,7 +21,17 @@ const lean = (name, mode, coderText) => {
   return { name, mode, nodes, edges: edges(nodes.map((n) => n.id)) };
 };
 
+// Cost tiers for the token report. The weak models stand in for real ones in the trials:
+// Luna/Haiku play the expensive "smart" tier, Gemini Flash the cheap tier.
+export const TIER_OF_MODEL = { claude: 'smart', codex: 'smart', agy: 'cheap' };
+const flashTeam = (name, mode, coderText) => {
+  const nodes = [node('coder', 'Coder', FLASH, coderText, 100), node('reviewer', 'Reviewer', LUNA, REVIEWER, 400)];
+  return { name, mode, nodes, edges: edges(nodes.map((n) => n.id)) };
+};
+
 export const ARMS = {
+  'flash-chain': { workflow: (label) => flashTeam(`bench ${label}`, 'chain', CODER) },
+  'flash-room': { workflow: (label) => flashTeam(`bench ${label}`, 'room', `${CODER} When the visible examples pass, ask the Reviewer to audit your code against the spec, apply what it reports (decide yourself if it disagrees with the spec), and finish once it has nothing left to fix.`) },
   'chain-lean': { workflow: (label) => lean(`bench ${label}`, 'chain', CODER) },
   'room-lean': { workflow: (label) => lean(`bench ${label}`, 'room', `${CODER} When the visible examples pass, ask the Reviewer to audit your code against the spec, apply what it reports (decide yourself if it disagrees with the spec), and finish once it has nothing left to fix.`) },
   'solo-haiku': { workflow: (label) => ({ name: `bench ${label}`, mode: 'chain', nodes: [node('solo', 'Solo', HAIKU, `${CODER} ${SELF_CHECK}`, 100)], edges: [] }) },
