@@ -59,6 +59,16 @@ What this says:
 - Regex is near the ceiling for both teams (the task is mostly known ECMAScript semantics); blind Flash's zeros there are the forbidden-native-regex rule, which only the spec states.
 - The reference (Haiku, full spec) is the case where a team has nothing to add on quality: use a room for knowledge only a teammate holds.
 
+Second pairing, a Codex (`gpt-6-luna`, high) Owner instead of Haiku, same Gemini Flash coder, 2 runs per cell (12 jobs, all isolated; one chain job was marked failed by a Gemini error after its code scored 305/305 and is counted at that score):
+
+| arm | sql | sheet | regex | mean | worst run | heavy tokens / job |
+|---|---|---|---|---|---|---|
+| flash-owner-chain (Luna) | 99.5% | 91.5% | 94.8% | 95.2% | 85% | 24k |
+| flash-owner-room (Luna) | 99.5% | 92.0% | 99.5% | 97.0% | 85% | 41k |
+| solo-luna with full spec (reference, earlier runs, not isolated) | 99.0% | 96.0% | 89.0% | 94.7% | 84% | about 58k |
+
+Both teams beat or match the heavy model working alone (Luna solo is 95%) for 1.4x (room) to 2.4x (chain) fewer heavy tokens. The pairing matters: Luna writes a compact brief, so the chain is the cheapest in heavy tokens here and the room only edges it on quality (+1.8 points, within noise at two runs). With Haiku as the Owner the room clearly won on both axes. Neither pairing shows a team losing to the heavy model on quality; which handoff style is cheapest depends on the heavy model.
+
 Token budget under real load (`flash-owner-room-h`, sql, 3 runs, `QUEEN_ROOM_TOKEN_BUDGET=20000` on teammate spend): the 75% note reached the coder in two runs, the Owner's spend stayed at 20-27k instead of about 35k, and scores held (305, 289, 303 of 305; 98% mean against 98.5% unbudgeted). A first version counted all workers' spend and never triggered, because usage lands when a turn ends and the cheap coder works in one long turn; the budget now counts what the teammates spend answering the starter.
 
 Caveats: three tasks, three repetitions each, one model pairing (Gemini Flash coder + Haiku Owner), and the Owner prompt invites the coder to ask for the full rule list first, an easy way to move a spec across; a spec that does not fit in an Owner prompt, or an Owner that must be interviewed, would change the picture. Gemini and Codex quotas ran out during the series, so some jobs were rerun after the reset (`--retry-from`); only infrastructure failures were rerun. The Claude Code and Codex runs were not audited for peeking (the audit reads Antigravity transcripts); the reference solo-haiku runs had the spec in their folder anyway.
