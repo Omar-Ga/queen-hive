@@ -44,26 +44,38 @@ Scores are the mean share of hidden cases passed.
 
 ## Hidden-spec test (coder never sees the spec; the Owner does)
 
-Solo workers solved every task when they had the full spec, so teams cannot beat them on quality there. The case where a team matters is when the cheap coder lacks knowledge the smart agent holds (requirements held by the Queen or the user). Arms: `blind-flash` (Gemini Flash, no spec: the floor), `flash-owner-room-h` (Flash coder starts and asks a Claude Haiku Owner that holds the spec), `flash-owner-chain-h` (the Owner writes a handoff, then Flash codes). Haiku stands in for the heavy tier. Isolated runs (see below), 3 repetitions per cell, audited for peeking, sql and sheet, all 18 jobs succeeded:
+Solo workers solved every task when they had the full spec, so teams cannot beat them on quality there. The case where a team matters is when the cheap coder lacks knowledge the smart agent holds (requirements held by the Queen or the user). Arms: `blind-flash` (Gemini Flash, no spec: the floor), `flash-owner-room-h` (Flash coder starts and asks a Claude Haiku Owner that holds the spec), `flash-owner-chain-h` (the Owner writes a handoff, then Flash codes), and the reference `solo-haiku` (Haiku does everything with the full spec). Haiku stands in for the heavy tier. All runs isolated (see below), 3 repetitions per cell, audited for peeking, every job succeeded. Score = share of hidden cases passed; "heavy tokens" = uncached input + output of the Haiku worker(s).
 
-| arm | sql | sheet | all (worst run) | heavy tokens / job | cheap tokens / job |
-|---|---|---|---|---|---|
-| blind-flash | 94.3% | 57.4% | 75.9% (39%) | 0 | 471k |
-| flash-owner-chain-h | 89.9% | 96.4% | 93.2% (72%) | 75k | 380k |
-| **flash-owner-room-h** | **98.5%** | **99.1%** | **98.8% (97%)** | **42k** | 347k |
-
-For reference, the heavy model doing the whole job itself with the full spec (solo Haiku, earlier non-isolated runs): sql about 150k heavy tokens at 99.8%, sheet 123k at 97%. So the room gives the same quality for roughly 3x fewer heavy-model tokens, with 89% of all tokens spent on the cheap model.
+| arm | sql | sheet | regex | mean | worst run | heavy tokens / job |
+|---|---|---|---|---|---|---|
+| blind-flash (floor) | 94.3% | 57.4% | 33.3% | 61.7% | 0% | 0 |
+| flash-owner-chain-h | 89.9% | 96.4% | 99.5% | 95.3% | 72% | 64k (68k / 82k / 42k) |
+| **flash-owner-room-h** | **98.5%** | **99.1%** | **99.8%** | **99.1%** | **97%** | **38k** (35k / 48k / 30k) |
+| solo-haiku with full spec (reference) | 99.7% | 97.5% | 99.5% | 98.9% | 97% | 151k (189k / 149k / 117k) |
 
 What this says:
-- The room beats the chain handoff on both axes: +5.6 points, a much better worst case (97% vs 72%) and 44% fewer heavy tokens. The Owner's handoff is a lossy summary the coder cannot query; in a room the coder asks about exactly the rules it is unsure of (6-13 turns on the hardest runs).
-- The floor matters: blind Flash varies from 39% to 98% depending on how much the visible examples reveal.
-- This is the one place the benchmark favours a team. With the full spec in hand, a cheap solo worker matches it (above), so use a room for knowledge that only a teammate has.
+- The room matches the heavy model working alone (99.1% vs 98.9%) with **4x fewer heavy-model tokens** (38k vs 151k per job); about 90% of all tokens run on the cheap model. Flash alone with no spec scores 62%.
+- The room beats the chain handoff on both axes: +3.8 points on average, a much better worst case (97% vs 72%) and 41% fewer heavy tokens. The Owner's handoff is a lossy summary the coder cannot question; in a room the coder asks about exactly the rules it is unsure of.
+- Regex is near the ceiling for both teams (the task is mostly known ECMAScript semantics); blind Flash's zeros there are the forbidden-native-regex rule, which only the spec states.
+- The reference (Haiku, full spec) is the case where a team has nothing to add on quality: use a room for knowledge only a teammate holds.
 
-Caveats: two tasks, three repetitions each, one model pairing (Gemini Flash + Haiku), and the Owner prompt tells the coder to ask for the full rule list first, which is a cheap way to move the spec; an Owner that withholds or a spec that does not fit a prompt would change the picture. Gemini and Codex quotas ran out during the series, so some jobs were rerun after the reset (`--retry-from`); only infrastructure failures were rerun.
+Second pairing, a Codex (`gpt-6-luna`, high) Owner instead of Haiku, same Gemini Flash coder, 2 runs per cell (12 jobs, all isolated; one chain job was marked failed by a Gemini error after its code scored 305/305 and is counted at that score):
+
+| arm | sql | sheet | regex | mean | worst run | heavy tokens / job |
+|---|---|---|---|---|---|---|
+| flash-owner-chain (Luna) | 99.5% | 91.5% | 94.8% | 95.2% | 85% | 24k |
+| flash-owner-room (Luna) | 99.5% | 92.0% | 99.5% | 97.0% | 85% | 41k |
+| solo-luna with full spec (reference, earlier runs, not isolated) | 99.0% | 96.0% | 89.0% | 94.7% | 84% | about 58k |
+
+Both teams beat or match the heavy model working alone (Luna solo is 95%) for 1.4x (room) to 2.4x (chain) fewer heavy tokens. The pairing matters: Luna writes a compact brief, so the chain is the cheapest in heavy tokens here and the room only edges it on quality (+1.8 points, within noise at two runs). With Haiku as the Owner the room clearly won on both axes. Neither pairing shows a team losing to the heavy model on quality; which handoff style is cheapest depends on the heavy model.
+
+Token budget under real load (`flash-owner-room-h`, sql, 3 runs, `QUEEN_ROOM_TOKEN_BUDGET=20000` on teammate spend): the 75% note reached the coder in two runs, the Owner's spend stayed at 20-27k instead of about 35k, and scores held (305, 289, 303 of 305; 98% mean against 98.5% unbudgeted). A first version counted all workers' spend and never triggered, because usage lands when a turn ends and the cheap coder works in one long turn; the budget now counts what the teammates spend answering the starter.
+
+Caveats: three tasks, three repetitions each, one model pairing (Gemini Flash coder + Haiku Owner), and the Owner prompt invites the coder to ask for the full rule list first, an easy way to move a spec across; a spec that does not fit in an Owner prompt, or an Owner that must be interviewed, would change the picture. Gemini and Codex quotas ran out during the series, so some jobs were rerun after the reset (`--retry-from`); only infrastructure failures were rerun. The Claude Code and Codex runs were not audited for peeking (the audit reads Antigravity transcripts); the reference solo-haiku runs had the spec in their folder anyway.
 
 ## Isolation flaw found and fixed
 
-The first hidden-spec run was contaminated: a blind worker walked up from its job record, read the benchmark's `results.jsonl` and a sibling run's `solution.js`, and adapted it (176/176 with no spec). `audit-peeking.mjs` scans Antigravity transcripts for such reads. The runner now gives every run its own random temp root, keeps Queen's data dir apart, writes finished solutions out of reach and keeps results out of any worker-visible tree. Results produced before this fix (all of m1-m7 above) were not isolated: the audit flagged probable sibling reads in a few Flash runs (blind sql and sheet runs; some solo-Flash runs are ambiguous), so treat the Flash rows in the earlier tables as upper bounds. The audit covers Antigravity only; Claude Code and Codex runs were not audited.
+The first hidden-spec run was contaminated: a blind worker walked up from its job record, read the benchmark's `results.jsonl` and a sibling run's `solution.js`, and adapted it (176/176 with no spec). `audit-peeking.mjs` scans Antigravity transcripts for such reads. The runner now gives every run its own random temp root, keeps Queen's data dir apart, writes finished solutions out of reach and keeps results out of any worker-visible tree. Results produced before this fix (the first tables above: solo, reviewer and chain/room arms) were not isolated: the audit flagged probable sibling reads in a few Flash runs (blind sql and sheet runs; some solo-Flash runs are ambiguous), so treat the Flash rows in the earlier tables as upper bounds. The audit covers Antigravity only; Claude Code and Codex runs were not audited.
 
 ## Limits of this evidence
 
