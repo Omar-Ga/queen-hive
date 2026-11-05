@@ -44,15 +44,22 @@ Scores are the mean share of hidden cases passed.
 
 ## Hidden-spec test (coder never sees the spec; the Owner does)
 
-Solo workers solved every task when they had the full spec, so the team arms cannot beat them on quality. The case where a team can matter is when the cheap coder lacks knowledge the smart agent holds (as with requirements held by the Queen or the user). Arms: `blind-flash` (no spec, floor), `flash-owner-room` (Flash coder asks a Luna Owner that holds the spec), `flash-owner-chain` (Owner writes a handoff, then Flash codes). First clean run (isolated, see below), sql / sheet:
+Solo workers solved every task when they had the full spec, so teams cannot beat them on quality there. The case where a team matters is when the cheap coder lacks knowledge the smart agent holds (requirements held by the Queen or the user). Arms: `blind-flash` (Gemini Flash, no spec: the floor), `flash-owner-room-h` (Flash coder starts and asks a Claude Haiku Owner that holds the spec), `flash-owner-chain-h` (the Owner writes a handoff, then Flash codes). Haiku stands in for the heavy tier. Isolated runs (see below), 3 repetitions per cell, audited for peeking, sql and sheet, all 18 jobs succeeded:
 
-| arm | sql | sheet | smart tok |
-|---|---|---|---|
-| blind-flash | 86%, 86% | 20%, 98% | 0 |
-| flash-owner-room | 100% (one valid run) | 89%, 98% | about 29k per job |
-| flash-owner-chain | one run 99.7% (job failed on an AGY output-limit error) | no valid run | about 7k per job |
+| arm | sql | sheet | all (worst run) | heavy tokens / job | cheap tokens / job |
+|---|---|---|---|---|---|
+| blind-flash | 94.3% | 57.4% | 75.9% (39%) | 0 | 471k |
+| flash-owner-chain-h | 89.9% | 96.4% | 93.2% (72%) | 75k | 380k |
+| **flash-owner-room-h** | **98.5%** | **99.1%** | **98.8% (97%)** | **42k** | 347k |
 
-Five of the twelve jobs failed because Codex hit its usage limit mid-run, so this table is thin: the Owner in a room costs roughly 30k heavy tokens (versus 60-150k for a reviewer that reads and tests code), and the one complete sql run matched the oracle exactly, but the sample is too small to claim a quality gain. Blind Flash varies a lot (sheet 20% vs 98%) because the visible examples reveal part of the contract.
+For reference, the heavy model doing the whole job itself with the full spec (solo Haiku, earlier non-isolated runs): sql about 150k heavy tokens at 99.8%, sheet 123k at 97%. So the room gives the same quality for roughly 3x fewer heavy-model tokens, with 89% of all tokens spent on the cheap model.
+
+What this says:
+- The room beats the chain handoff on both axes: +5.6 points, a much better worst case (97% vs 72%) and 44% fewer heavy tokens. The Owner's handoff is a lossy summary the coder cannot query; in a room the coder asks about exactly the rules it is unsure of (6-13 turns on the hardest runs).
+- The floor matters: blind Flash varies from 39% to 98% depending on how much the visible examples reveal.
+- This is the one place the benchmark favours a team. With the full spec in hand, a cheap solo worker matches it (above), so use a room for knowledge that only a teammate has.
+
+Caveats: two tasks, three repetitions each, one model pairing (Gemini Flash + Haiku), and the Owner prompt tells the coder to ask for the full rule list first, which is a cheap way to move the spec; an Owner that withholds or a spec that does not fit a prompt would change the picture. Gemini and Codex quotas ran out during the series, so some jobs were rerun after the reset (`--retry-from`); only infrastructure failures were rerun.
 
 ## Isolation flaw found and fixed
 
