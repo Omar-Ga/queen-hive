@@ -110,7 +110,7 @@ so a second question to it builds on the first. The job ends when a worker runs
 `queenctl complete`. Queen adds the commands and the team list to every
 worker's prompt; you never write them into instructions.
 
-- Ready-made: `queenctl workflow create --from owner-and-coder` makes a room with a Coder (starts the job) and a Spec Owner. Give the Spec Owner the requirements and constraints in its instructions (or in the work order), put a cheap model on the Coder and a stronger one on the Owner, then choose models with `workflow set`. In benchmarks this matched the strong model working alone with several times fewer of its tokens.
+- Ready-made: `queenctl workflow create --from owner-and-coder` makes a room with a Coder (starts the job) and a Spec Owner. Give the Spec Owner the requirements and constraints in its instructions (or in the work order), put a cheap model on the Coder and a stronger one on the Owner, then choose models with `workflow set`. In benchmarks this matched the strong model working alone with several times fewer of its tokens. With a weaker coder the quality caps at what that coder can do; adding a line to the Coder's instructions to have the Owner check the finished work against the requirements raised one weak coder from 86% to 92% for about 4x the Owner's tokens (`benchmarks/collab/README.md`).
 - Choose a room when the workers need to consult each other while they work: a
   coder that must ask the owner of a spec, a reviewer whose findings should go
   straight back to the coder, several rounds of question and answer. Choose a

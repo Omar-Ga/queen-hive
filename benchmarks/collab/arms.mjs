@@ -66,7 +66,16 @@ const lunaLowTemplate = (label, spec) => {
   return wf;
 };
 
+// Same weak coder, but told to have the Owner check the finished work against the requirements.
+const CHECK_SUFFIX = '\n\nBefore you finish: when the visible examples pass, ask the Owner to check your implementation against the requirements. Tell it which file to read; it will report concrete mismatches (input, required result, actual result). Fix every one and ask once more if you changed anything significant. Finish when it reports nothing left.';
+const lunaLowChecked = (label, spec) => {
+  const wf = lunaLowTemplate(label, spec);
+  wf.nodes[0].instructions += CHECK_SUFFIX;
+  return wf;
+};
+
 export const ARMS = {
+  'lunalow-checked-room': { hideSpec: true, workflow: lunaLowChecked },
   'lunalow-solo': { workflow: (label) => ({ name: `bench ${label}`, mode: 'chain', nodes: [node('solo', 'Solo', LUNA_LOW, `${CODER} ${SELF_CHECK}`, 100)], edges: [] }) },
   'lunalow-blind': { hideSpec: true, workflow: (label) => ({ name: `bench ${label}`, mode: 'chain', nodes: [node('solo', 'Solo', LUNA_LOW, BLIND_CODER, 100)], edges: [] }) },
   'lunalow-template-room': { hideSpec: true, workflow: lunaLowTemplate },
