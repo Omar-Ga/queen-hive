@@ -193,7 +193,7 @@ export function runOpenCode({ command, cwd, model, variant, prompt, timeoutMs, t
       let candidate;
       try { candidate = JSON.parse(finalText); } catch { /* CLI submission owns the report. */ }
       try {
-        const recorded = resolveWorkerCompletion(candidate, getRecordedResult, completionMode);
+        const recorded = resolveWorkerCompletion(candidate, getRecordedResult, completionMode, finalText);
         if (recorded && recorded !== candidate) return resolve(recorded);
       } catch (error) { return reject(error); }
       if (!finalText.trim()) return reject(new Error('OpenCode exited without a final assistant text event.'));

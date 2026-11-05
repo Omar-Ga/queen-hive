@@ -1,0 +1,18 @@
+{
+  "id": "owner-and-coder",
+  "order": 7,
+  "name": "Owner and coder (team room)",
+  "mode": "room",
+  "summary": "A cheap Coder writes the change and asks a stronger Spec Owner, which holds the requirements, whenever a rule is unclear. The two talk directly; there are no handoff files.",
+  "when_to_use": "Work whose requirements are long, subtle or private to the smart model, so the cheap model should consult it instead of receiving a lossy summary. In benchmarks this matched the strong model working alone with several times fewer of its tokens. Put the coder first on the canvas.",
+  "workers": [
+    {
+      "id": "coder",
+      "agent": "coder"
+    },
+    {
+      "id": "owner",
+      "agent": "spec-owner"
+    }
+  ]
+}

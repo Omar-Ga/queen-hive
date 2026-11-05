@@ -135,7 +135,7 @@ function agyErrorText(error) {
   return String(error).split('\n')[0].slice(0, 500);
 }
 
-export function runAgy({ command, cwd, model, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, stderrPath }) {
+export function runAgy({ command, cwd, model, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, stderrPath }) {
   return new Promise((resolve, reject) => {
     let child;
     const workerEnv = agyWorkerEnv(env);
@@ -209,6 +209,8 @@ export function runAgy({ command, cwd, model, prompt, schemaPath, timeoutMs, tim
         onDiagnostic?.({ kind: 'step', bytes: Buffer.byteLength(line) });
       } else if (eventType === 'result') {
         finalResult = event.result?.result || event.result;
+        const u = event.result?.usage;
+        if (u) onUsage?.({ input: (u.input_tokens || 0) + (u.cache_read_tokens || 0), cached: u.cache_read_tokens || 0, output: (u.output_tokens || 0) + (u.thinking_tokens || 0) });
         if (Array.isArray(event.denied_actions) && event.denied_actions.length) finalResult = { ...finalResult, denied_actions: event.denied_actions };
       }
     };
@@ -252,7 +254,7 @@ export async function runAgyWorker(ctx) {
   if (!raw.structured_output && typeof raw.response === 'string') {
     try { candidate = JSON.parse(raw.response); } catch { /* CLI reports can accompany ordinary prose. */ }
   }
-  const result = resolveWorkerCompletion(candidate, ctx.getRecordedResult, ctx.completionMode);
+  const result = resolveWorkerCompletion(candidate, ctx.getRecordedResult, ctx.completionMode, raw.response);
   if (!result || !['completed', 'blocked'].includes(result.status) || typeof result.result !== 'string' || !result.result.trim()) {
     throw new Error('AGY final result did not match the worker result contract.');
   }

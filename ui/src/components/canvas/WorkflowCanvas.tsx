@@ -22,7 +22,7 @@ import { BeforeRunEditor } from './BeforeRunEditor';
 import { FALLBACK_ADAPTERS, adapterLabel, adapterOptionLabel, useAdapters } from '../../state/adapters';
 import { LibraryDialog, type CatalogWorker, type CatalogWorkflowDraft } from './LibraryDialog';
 import { ExpandableTextarea, InspectorFields, ModalBackdrop, ResizablePanel, Tabs, useLayout, useWorkspacePanels } from '../layout/Workspace';
-import type { AdapterMeta, AfterRunWorkerConfig, Job, WarehouseSkill, WorkflowEdge, WorkerNodeConfig, WorkerNodeData, WorkflowDef } from '../../state/store';
+import type { AdapterMeta, AfterRunWorkerConfig, Job, WarehouseSkill, WorkflowEdge, WorkerNodeConfig, WorkerNodeData, WorkflowDef, WorkflowMode } from '../../state/store';
 import { draftSignature, isJobForWorkflow, isWorkflowDirty, toDraftEdge, forwardChainIds, validateLoopAndContext } from '../../state/workflowTabs';
 
 const nodeTypes = { workerNode: WorkerNode };
@@ -181,6 +181,9 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   const [workflowName, setWorkflowName] = useState('Workflow');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [beforeRun, setBeforeRun] = useState<WorkerNodeConfig | null>(null);
+  // chain: workers run in order with handoffs; room: workers talk to each other through Queen.
+  const [mode, setMode] = useState<WorkflowMode>('chain');
+  const [baselineMode, setBaselineMode] = useState<WorkflowMode>('chain');
   const [afterRun, setAfterRun] = useState<AfterRunWorkerConfig[]>([]);
   // Current lists for callbacks that pick a free worker ID.
   const nodesRef = useRef(nodes);
@@ -215,8 +218,8 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   const previewRequestRef = useRef(0);
   useEffect(() => { previewRequestRef.current++; setPromptPreview(null); setPreviewLoading(false); }, [selectedId, workerListTab]);
   const loopDialogRef = useRef<HTMLElement>(null);
-  const draftRef = useRef<{ name: string; nodes: Node<WorkerNodeData>[]; edges: Edge[]; afterRun: AfterRunWorkerConfig[]; beforeRun: WorkerNodeConfig | null }>({ beforeRun: null, name: '', nodes: [], edges: [], afterRun: [] });
-  draftRef.current = { name: workflowName, nodes, edges, afterRun, beforeRun };
+  const draftRef = useRef<{ name: string; nodes: Node<WorkerNodeData>[]; edges: Edge[]; afterRun: AfterRunWorkerConfig[]; beforeRun: WorkerNodeConfig | null; mode: WorkflowMode }>({ beforeRun: null, name: '', nodes: [], edges: [], afterRun: [], mode: 'chain' });
+  draftRef.current = { name: workflowName, nodes, edges, afterRun, beforeRun, mode };
 
   // Live status belongs to exactly one tab: a job animates only the workflow
   // whose frozen workflow_id matches (legacy jobs without one animate the
@@ -232,7 +235,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     () => draftSignature(workflowName, nodes, edges, afterRun, beforeRun),
     [workflowName, nodes, edges, afterRun, beforeRun]
   );
-  const isDirty = baselineKey !== null && draftKey !== baselineKey;
+  const isDirty = baselineKey !== null && (draftKey !== baselineKey || mode !== baselineMode);
   const isDefaultTab = !!workflow && workflow.id === defaultWorkflowId;
   const canDeleteTab = workflows.length > 1 && !isDefaultTab;
 
@@ -630,6 +633,8 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     setSelectedLoopId(null);
     setPromptPreview(null);
     setWorkflowName(saved.name || 'Workflow');
+    setMode(saved.mode === 'room' ? 'room' : 'chain');
+    setBaselineMode(saved.mode === 'room' ? 'room' : 'chain');
     setBeforeRun(saved.before_run || null);
     setAfterRun(Array.isArray((saved as WorkflowDef).after_run) ? ((saved as WorkflowDef).after_run as AfterRunWorkerConfig[]).map((w) => ({
       id: w.id,
@@ -701,7 +706,8 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     if (!workflow) return;
     if (loadedWorkflowIdRef.current === workflow.id) {
       const draft = draftRef.current;
-      if (!isWorkflowDirty(workflow, draft.name, draft.nodes, draft.edges, draft.afterRun, draft.beforeRun)) {
+      if (!isWorkflowDirty(workflow, draft.name, draft.nodes, draft.edges, draft.afterRun, draft.beforeRun) && draft.mode === (workflow.mode === 'room' ? 'room' : 'chain')) {
+        setBaselineMode(draft.mode);
         const key = draftSignature(draft.name, draft.nodes, draft.edges, draft.afterRun, draft.beforeRun);
         setBaselineKey((current) => (current === key ? current : key));
         loadedVersionRef.current = workflow.version || 1;
@@ -807,7 +813,8 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     setSaveMessage(null);
     setErrorMessage(null);
 
-    const validationErr = (edges.some((edge) => (edge as Edge & WorkflowEdge).kind === 'loop') && loopEditorError) || validateChain(nodes, edges, adapterCatalog);
+    const validationErr = (mode === 'room' && edges.some((edge) => (edge as Edge & WorkflowEdge).kind === 'loop') && 'A team room has no repair loop. Remove the loop connection or switch to chain mode.')
+      || (edges.some((edge) => (edge as Edge & WorkflowEdge).kind === 'loop') && loopEditorError) || validateChain(nodes, edges, adapterCatalog);
     if (validationErr) {
       setErrorMessage(validationErr);
       setSaving(false);
@@ -906,9 +913,11 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
         active: true,
         nodes: savedNodes,
         edges: persistentEdges(edges),
+        mode,
         before_run: beforeRun,
         after_run: savedAfterRun,
       });
+      setBaselineMode(mode);
 
       loadedVersionRef.current = savedWorkflow.version;
       // Align the draft with what was sent so the dirty marker clears even
@@ -1083,6 +1092,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     const sourceIndex = chainOrder.indexOf(connection.source);
     const targetIndex = chainOrder.indexOf(connection.target);
     if (sourceIndex >= 0 && targetIndex >= 0 && sourceIndex > targetIndex) {
+      if (mode === 'room') { setErrorMessage('A team room has no repair loop: teammates ask each other for fixes directly. Switch to chain mode to add one.'); return; }
       if (edges.some((edge) => (edge as Edge & WorkflowEdge).kind === 'loop')) { setErrorMessage('Only one repair loop is supported.'); return; }
       const id = `loop-${Date.now().toString(36)}`;
       const edge = { id, source: connection.source, target: connection.target, kind: 'loop', criteria: '', max_passes: 3, acceptance_checks: [] };
@@ -1094,7 +1104,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     setPreviewLoading(true); setPromptPreview(null);
     try {
       const response = await fetch('/v1/workflows/preview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
-        workflow: { ...workflow, name: workflowName, nodes: nodes.map((node) => ({ ...node.data, id: node.id, position: node.position })), edges: persistentEdges(edges), before_run: beforeRun, after_run: afterRun }, node_id: nodeId,
+        workflow: { ...workflow, name: workflowName, nodes: nodes.map((node) => ({ ...node.data, id: node.id, position: node.position })), edges: persistentEdges(edges), mode, before_run: beforeRun, after_run: afterRun }, node_id: nodeId,
       }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Could not preview the prompt.');
@@ -1201,6 +1211,10 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
 
       <div className="canvas-wrapper">
         <div className="canvas-toolbar">
+          <div className="mode-toggle" role="radiogroup" aria-label="How the workers run">
+            <button type="button" role="radio" aria-checked={mode === 'chain'} className={mode === 'chain' ? 'active' : ''} title="Workers run in order and pass handoffs" onClick={() => setMode('chain')}>Chain</button>
+            <button type="button" role="radio" aria-checked={mode === 'room'} className={mode === 'room' ? 'active' : ''} title="Workers talk to each other: the first worker starts, any worker can ask or tell the others, and the job ends when one completes it" onClick={() => setMode('room')}>Team room</button>
+          </div>
           <button type="button" className="btn-secondary" onClick={() => setLibrary('agents')}><FiPlus /> Add worker</button>
           <button type="button" className="btn-secondary" aria-expanded={!preferences.workers.collapsed} aria-controls="panel-workers" onClick={() => updatePanel('workers', { collapsed: !preferences.workers.collapsed })}><FiSidebar /> Workers</button>
           {(selectedNode || selectedAfterRun || beforeRun) && preferences.inspector.collapsed && <button type="button" className="btn-secondary" onClick={() => updatePanel('inspector', { collapsed: false })}><FiCpu /> Worker settings</button>}

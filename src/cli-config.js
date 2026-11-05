@@ -73,7 +73,7 @@ export function brief(workflow, { detail = false, defaultId } = {}) {
   const missing = workflow.missing_models
     || [...(workflow.nodes || []), ...(workflow.after_run || []), ...(workflow.before_run ? [workflow.before_run] : [])].filter((node) => !node.model).map((node) => node.id);
   return {
-    id: workflow.id, name: workflow.name, version: workflow.version,
+    id: workflow.id, name: workflow.name, version: workflow.version, mode: workflow.mode || 'chain',
     ...(defaultId !== undefined ? { default: workflow.id === defaultId } : {}),
     chain: chainOrder(workflow).map((id) => worker(byId.get(id))),
     loop: loop ? {
@@ -271,6 +271,12 @@ export async function configCommand(command, args, { request, resolveWorkflow, r
   if (action === 'rename' && rest.length === 2) {
     const { workflow } = await load(rest[0]);
     const data = await request(`/v1/workflows/${enc(workflow.id)}`, json({ workflow: { id: workflow.id, name: rest[1] }, expected_version: workflow.version }, 'PUT'));
+    return print({ ok: true, ...brief(data.workflow, { defaultId: data.default_id }) });
+  }
+  if (action === 'mode' && rest.length === 2) {
+    if (!['chain', 'room'].includes(rest[1])) fail('Mode must be chain (workers run in order with handoffs) or room (workers talk to each other).');
+    const { workflow } = await load(rest[0]);
+    const data = await request(`/v1/workflows/${enc(workflow.id)}`, json({ workflow: { id: workflow.id, mode: rest[1] }, expected_version: workflow.version }, 'PUT'));
     return print({ ok: true, ...brief(data.workflow, { defaultId: data.default_id }) });
   }
   if (action === 'preview' && rest.length === 2) {

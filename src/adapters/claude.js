@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolveWorkerCompletion } from './completion.js';
+import { claudeHookSettings } from '../room.js';
 import { describeStop, killProcessTree, superviseWorker } from '../proc.js';
 import { trackSession } from './session.js';
 import { execCli, spawnCli } from '../platform.js';
@@ -108,13 +109,14 @@ function toolResultText(content) {
   return content.map((part) => (typeof part?.text === 'string' ? part.text : '')).filter(Boolean).join('\n');
 }
 
-export function runClaude({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath }) {
+export function runClaude({ command, cwd, model, effort, prompt, schemaPath, timeoutMs, timeoutLabel, onActivity, onDiagnostic, onUsage, onTranscript, onSpawn, env, resumeSessionId, onSession, getRecordedResult, completionMode, stderrPath, liveHookCommand }) {
   return new Promise((resolve, reject) => {
     let child;
     try {
       const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', model || CLAUDE_DEFAULT_MODEL, '--permission-mode', 'bypassPermissions'];
       if (effort) args.push('--effort', effort);
       if (resumeSessionId) args.push('--resume', resumeSessionId);
+      if (liveHookCommand) args.push('--settings', claudeHookSettings(liveHookCommand));
       // --json-schema takes the schema itself, not a path.
       if (!getRecordedResult) args.push('--json-schema', readFileSync(schemaPath, 'utf8'));
       child = spawnCli(command, args, { cwd, env: claudeWorkerEnv(env || process.env), shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -175,6 +177,8 @@ export function runClaude({ command, cwd, model, effort, prompt, schemaPath, tim
         onActivity?.({ kind: 'step' });
       } else if (event.type === 'result') {
         finalResult = event;
+        const u = event.usage;
+        if (u) onUsage?.({ input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), cached: u.cache_read_input_tokens || 0, output: u.output_tokens || 0 });
       }
     };
 
@@ -208,7 +212,7 @@ export function runClaude({ command, cwd, model, effort, prompt, schemaPath, tim
         try { candidate = JSON.parse(finalResult.result); } catch { /* CLI reports can accompany ordinary prose. */ }
       }
       let result;
-      try { result = resolveWorkerCompletion(candidate, getRecordedResult, completionMode); }
+      try { result = resolveWorkerCompletion(candidate, getRecordedResult, completionMode, finalResult.result); }
       catch (error) { return reject(error); }
       if (!result || !['completed', 'blocked'].includes(result.status) || typeof result.result !== 'string' || !result.result.trim()) {
         return reject(new Error('Claude Code final result did not match the worker result contract.'));

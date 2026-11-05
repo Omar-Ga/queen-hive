@@ -265,6 +265,11 @@ details > summary::marker { color: var(--text-muted); }
 .canvas-wrapper { display: flex; flex: 1; position: relative; min-width: 0; min-height: 0; border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); overflow: hidden; background: var(--bg-dark); }
 .canvas-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; position: absolute; top: 16px; left: 16px; right: 16px; z-index: 5; pointer-events: none; }
 .canvas-toolbar > * { pointer-events: auto; }
+.mode-toggle { display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-card); }
+.mode-toggle button { padding: 5px 10px; border: 0; border-radius: calc(var(--radius-sm) - 2px); background: transparent; color: var(--text-muted); cursor: pointer; }
+.mode-toggle button:hover { color: var(--text-main); }
+.mode-toggle button.active { background: var(--blue-soft); color: var(--accent-blue); }
+.mode-toggle button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
 .canvas-hint { margin-left: auto; background: var(--bg-dark); padding: 4px 8px; border-radius: 8px; }
 .canvas-wrapper > .canvas-error-banner { position: absolute; left: 16px; right: 16px; top: 72px; z-index: 10; background: var(--bg-card); box-shadow: var(--shadow-sm); }
 .canvas-wrapper > .canvas-error-banner + .canvas-error-banner { top: 140px; }

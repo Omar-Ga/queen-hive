@@ -85,6 +85,19 @@ export async function doctorCommand(args, { baseUrl, dataDir, request }) {
       false);
   }
   if (models) add('workers', usable > 0, `${usable} worker CLI(s) ready`, `Install and sign in to at least one of ${adapters.map((adapter) => adapter.cli).join(', ')}.`);
+  // Team-room live delivery needs Codex to trust Queen's hook; without it Codex
+  // teammates still talk, but notes reach them only at their next turn.
+  const codexPath = findExecutable(getAdapterCommand('codex'));
+  if (codexPath) {
+    try {
+      const { inspectCodexRoomHook } = await import('./codex-hook-trust.js');
+      const hook = await inspectCodexRoomHook({ codexPath, queenctlPath: path.join(dataDir, 'bin', isWindows ? 'queenctl.cmd' : 'queenctl') });
+      add('room:codex-hook', hook.status === 'trusted', `Codex ${hook.status === 'trusted' ? 'trusts' : `does not trust (${hook.status})`} Queen's team-room hook`,
+        'Run queenctl room trust-codex so Codex teammates get notes while they work.', false);
+    } catch (error) {
+      add('room:codex-hook', false, `could not check: ${error.message}`, 'Run queenctl room trust-codex.', false);
+    }
+  }
 
   if (live) {
     try {
