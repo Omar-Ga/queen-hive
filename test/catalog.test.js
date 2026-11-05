@@ -56,8 +56,8 @@ const ids = (workers) => workers.map((worker) => worker.id);
 
 test('catalog files load and every agent stays within a readable length', () => {
   const catalog = loadCatalog(path.join(repoRoot, 'catalog'));
-  assert.deepEqual([...catalog.agents.keys()], ['auditor', 'bug-reproducer', 'coder', 'memory-keeper', 'reporter', 'reviewer', 'scout', 'test-writer']);
-  assert.deepEqual([...catalog.templates.keys()], ['audit', 'bug-fix', 'code-review', 'investigate', 'scout-code-review', 'test-first']);
+  assert.deepEqual([...catalog.agents.keys()], ['auditor', 'bug-reproducer', 'coder', 'memory-keeper', 'reporter', 'reviewer', 'scout', 'spec-owner', 'test-writer']);
+  assert.deepEqual([...catalog.templates.keys()], ['audit', 'bug-fix', 'code-review', 'investigate', 'owner-and-coder', 'scout-code-review', 'test-first']);
   for (const agent of catalog.agents.values()) {
     const words = agent.instructions.split(/\s+/).length;
     assert.ok(words >= 150 && words <= 500, `${agent.id}: ${words} words`);
@@ -73,8 +73,8 @@ test('every workflow template becomes a draft that runs only after models are ch
   const catalog = loadCatalog(path.join(repoRoot, 'catalog'));
   const listed = await q('templates');
   // Listings follow each file's order: the general-purpose entries first.
-  assert.deepEqual(ids(listed.templates), ['code-review', 'scout-code-review', 'bug-fix', 'test-first', 'investigate', 'audit']);
-  assert.deepEqual(ids((await q('agents')).agents), ['coder', 'reviewer', 'scout', 'bug-reproducer', 'test-writer', 'auditor', 'reporter', 'memory-keeper']);
+  assert.deepEqual(ids(listed.templates), ['code-review', 'scout-code-review', 'bug-fix', 'test-first', 'investigate', 'audit', 'owner-and-coder']);
+  assert.deepEqual(ids((await q('agents')).agents), ['coder', 'reviewer', 'scout', 'bug-reproducer', 'test-writer', 'auditor', 'reporter', 'memory-keeper', 'spec-owner']);
   assert.deepEqual(new Set(ids(listed.templates)), new Set(catalog.templates.keys()));
 
   for (const template of catalog.templates.values()) {

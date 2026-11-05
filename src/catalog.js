@@ -53,6 +53,8 @@ function parseTemplate(text, file, agents) {
   for (const worker of template.after_run || []) {
     if (agents.get(worker.agent).placement !== 'after-run') throw new Error(`${file}: '${worker.agent}' cannot be an after-run worker.`);
   }
+  if (template.mode !== undefined && !['chain', 'room'].includes(template.mode)) throw new Error(`${file}: mode must be chain or room.`);
+  if (template.mode === 'room' && template.loop) throw new Error(`${file}: a team room has no repair loop.`);
   if (template.loop) {
     const evaluator = template.workers.find((worker) => worker.id === template.loop.from);
     if (!evaluator || !agents.get(evaluator.agent).evaluator) throw new Error(`${file}: the loop must start at an evaluator agent.`);
@@ -96,7 +98,7 @@ export const byOrder = (a, b) => (a.order ?? 999) - (b.order ?? 999) || a.id.loc
 
 export function templateSummary(template) {
   return {
-    id: template.id, order: template.order ?? 999, name: template.name, summary: template.summary, when_to_use: template.when_to_use,
+    id: template.id, order: template.order ?? 999, mode: template.mode || 'chain', name: template.name, summary: template.summary, when_to_use: template.when_to_use,
     workers: template.workers.map((worker) => ({ id: worker.id, agent: worker.agent })),
     loop: template.loop ? { from: template.loop.from, to: template.loop.to, max_passes: template.loop.max_passes } : null,
     after_run: (template.after_run || []).map((worker) => ({ id: worker.id, agent: worker.agent })),
@@ -118,5 +120,5 @@ export function templateWorkflow(template, agents, { type } = {}) {
     id: worker.id, name: worker.name || agents.get(worker.agent).name, type,
     position: { x: 140 + index * 380, y: 420 }, interval: worker.interval,
   }));
-  return { name: template.name, nodes, edges, after_run };
+  return { name: template.name, mode: template.mode || 'chain', nodes, edges, after_run };
 }
