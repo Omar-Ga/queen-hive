@@ -61,6 +61,16 @@ What this says:
 
 The shipped `owner-and-coder` catalog template, used exactly as a user would get it (`queenctl workflow create --from owner-and-coder`, Flash on the Coder, Haiku on the Spec Owner, the requirements appended to the Owner's instructions), 3 tasks x 3 runs, all isolated, all 9 jobs succeeded: sql 99.7%, sheet 96.6%, regex 99.5%, mean **98.6%** (worst run 93%) at **43k heavy tokens per job** (sql 48k, sheet 53k, regex 29k), 9% of all tokens heavy. Same quality as the hand-written Owner prompt above (99.1% at 38k) and 3.5x fewer heavy tokens than Haiku alone (151k). The Owner wording written after the regex failure (list every constraint, including forbidden approaches) did not regress anything: the regex runs scored 305, 305 and 300 of 305.
 
+A different cheap coder, Codex `gpt-6-luna` at **low** effort instead of Gemini Flash (3 tasks x 3 runs, 27 jobs, all succeeded; same Haiku Spec Owner):
+
+| arm | sql | sheet | regex | mean | worst run | heavy tokens / job | coder tokens / job |
+|---|---|---|---|---|---|---|---|
+| luna-low alone, no spec (floor) | 36.6% | 13.6% | 0% | 16.7% | 0% | 0 | 35k |
+| luna-low alone, full spec | 85.2% | 72.9% | 92.7% | 83.6% | 68% | 0 | 66k |
+| luna-low + Haiku Owner (shipped template, room) | 98.7% | 70.6% | 87.4% | 85.6% | 48% | 19k | 67k |
+
+With this coder the room does **not** lift quality over simply giving the coder the spec (+2 points, within noise; sheet and regex are slightly lower, sql is much higher), and its worst run is weaker (48%). Against the heavy model alone (Haiku with the full spec, 98.9% at 151k tokens) it is about 13 points lower for 8x fewer heavy tokens. So the team's quality is bounded by the coder: Gemini Flash reached 98.6% in the same template, Codex at low effort 85.6%. A room moves requirements to a cheap coder; it does not make the coder better at the task. Use a coder that solves the task when it has the spec. (The audit flagged four luna-low runs for reading a shared `/tmp/solution-edge-check.mjs` scratch file that concurrent runs of the same task wrote; it held edge-case tests, not specs or solutions.)
+
 Second pairing, a Codex (`gpt-6-luna`, high) Owner instead of Haiku, same Gemini Flash coder, 2 runs per cell (12 jobs, all isolated; one chain job was marked failed by a Gemini error after its code scored 305/305 and is counted at that score):
 
 | arm | sql | sheet | regex | mean | worst run | heavy tokens / job |

@@ -58,7 +58,18 @@ const fromTemplate = (label, spec) => {
   return { ...wf, name: `bench ${label}` };
 };
 
+// A second cheap coder: Codex gpt-6-luna at low effort (instead of Gemini Flash), same Haiku Owner.
+const LUNA_LOW = { type: 'codex', model: 'gpt-6-luna', effort: 'low' };
+const lunaLowTemplate = (label, spec) => {
+  const wf = fromTemplate(label, spec);
+  Object.assign(wf.nodes[0], LUNA_LOW);
+  return wf;
+};
+
 export const ARMS = {
+  'lunalow-solo': { workflow: (label) => ({ name: `bench ${label}`, mode: 'chain', nodes: [node('solo', 'Solo', LUNA_LOW, `${CODER} ${SELF_CHECK}`, 100)], edges: [] }) },
+  'lunalow-blind': { hideSpec: true, workflow: (label) => ({ name: `bench ${label}`, mode: 'chain', nodes: [node('solo', 'Solo', LUNA_LOW, BLIND_CODER, 100)], edges: [] }) },
+  'lunalow-template-room': { hideSpec: true, workflow: lunaLowTemplate },
   'flash-template-room': { hideSpec: true, workflow: fromTemplate },
   'flash-owner-room-h': { hideSpec: true, workflow: (label, spec) => ownerTeam(`bench ${label}`, 'room', OWNER_ROOM(spec), OWNER_CODER_ROOM, HAIKU) },
   'flash-owner-chain-h': { hideSpec: true, workflow: (label, spec) => ownerTeam(`bench ${label}`, 'chain', OWNER_CHAIN(spec), OWNER_CODER_CHAIN, HAIKU) },
