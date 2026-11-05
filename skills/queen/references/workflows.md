@@ -2,7 +2,9 @@
 
 A workflow is a linear chain of workers, an optional before-run agent, an
 optional repair loop, and optional after-run workers. In `room` mode the same
-workers talk to each other instead of passing handoffs (see Team room). Saved workflows are listed by `queenctl workflows`.
+workers talk to each other instead of passing handoffs (see Team room); in
+`talkback` mode they run as a chain, loop included, but pass messages and can
+talk to each other (see Chain with talk-back). Saved workflows are listed by `queenctl workflows`.
 
 ## Commands
 
@@ -33,7 +35,7 @@ queenctl workflow loop <workflow> --max-passes <n>   # change one setting of the
 queenctl workflow loop <workflow> --remove
 
 # mode
-queenctl workflow mode <workflow> chain|room  # room: workers talk to each other (see Team room below)
+queenctl workflow mode <workflow> chain|room|talkback  # see Team room and Chain with talk-back below
 
 # housekeeping
 queenctl workflow rename <workflow> <name>
@@ -132,6 +134,33 @@ worker's prompt; you never write them into instructions.
   its next turn otherwise. Follow a running room with `queenctl room <job-id>`;
   pass the user's mid-job changes to a worker with
   `queenctl room tell <job-id> <worker> "<message>"` (it arrives as a note from `queen`).
+
+## Chain with talk-back
+
+A workflow in `talkback` mode runs its workers one after another in canvas
+order, with the repair loop, like a chain. Each step's result is its final
+message, which Queen passes verbatim to the next worker; there are no handoff
+files and no `.queen` workspace. While it works, any worker can `queenctl ask`,
+`tell` or `read` any teammate, earlier or later in the chain, exactly as in a
+team room. An earlier worker answers in its own session; a later one that has
+not run yet is started with its brief to answer, and its own step continues
+that session.
+
+- Choose talk-back when you want a fixed order and a repair loop but the
+  workers should also consult each other: a coder asking the reviewer what it
+  will check, or asking the spec writer about a rule.
+- The loop evaluator decides with `queenctl loop complete "<evidence>"`
+  (accept; loop checks then run) or `queenctl loop repair "<feedback>"` (the
+  loop target gets the feedback in its own session). An evaluator that ends
+  without deciding is reminded once, then the job fails. A step that ends
+  without a final message is reminded once too.
+  A step whose process fails (crash, provider error) is rerun automatically,
+  as in a chain.
+- Any worker can stop the job with `queenctl complete --blocked "<reason>"`.
+  `queenctl handoff` is refused; the last worker's final message is the result.
+- Before-run, after-run and acceptance checks work as in a chain; handoff
+  settings and context sources are ignored. Ask limits, the answer cache and
+  the nesting rule are the team room's.
 
 ## Before-run agent
 

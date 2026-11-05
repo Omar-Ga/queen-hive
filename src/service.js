@@ -24,6 +24,13 @@ import { createSseSink } from './sse-client.js';
 import { killProcessGroup, killProcessTree, processGroupAlive } from './proc.js';
 import { buildBeforeRunPrompt, buildWorkerPrompt, executionPaths, prepareExecutionContext, publishExecutionOutputs } from './context.js';
 import { ROOM_MAX_DEPTH, ROOM_MESSAGE_LIMIT, ROOM_NUDGE, agyHooksFile, buildAskPrompt, buildRoomBrief, createRoomState, formatNotes, hookOutput, liveHookCommand, roleSummary } from './room.js';
+import { EVALUATOR_NUDGE, STEP_NUDGE, STEP_RETRY_NOTE, buildStepPrompt, buildTalkbackBrief, clipStepMessage } from './talkback.js';
+
+// chain: workers run in order and pass handoffs; room: workers talk to each other (src/room.js);
+// talkback: a chain whose workers pass final messages and can talk to each other (src/talkback.js).
+const WORKFLOW_MODES = ['chain', 'room', 'talkback'];
+// Modes whose workers use the team-room broker (queenctl ask / tell / read).
+const isTalkMode = (mode) => mode === 'room' || mode === 'talkback';
 import { folderSize, removeWorkspace, workspaceExists, workspacePath } from './workspace.js';
 import { agentSummary, agentWorker, byOrder, loadCatalog, templateSummary, templateWorkflow } from './catalog.js';
 import { personalityListing, setActivePersonality } from './personality.js';
@@ -337,7 +344,7 @@ function jobRuntime(row) {
  const before=skipped ? {id:skipped.id,name:skipped.name,status:'skipped',skipped_at_submission:true,reason:'Skipped at submission (--skip-before-run).'} : beforeSnapshot ? {...(beforeRun || {id:beforeSnapshot.id,name:beforeSnapshot.name,status:['queued','running'].includes(row.status) ? 'pending' : 'skipped'}),
    staged_decision:staged?.decision || null,staged_report:beforeRun?.decision ? null : staged?.report || null} : null;
  return {before_run:before,usage:sumUsage(executions),executions:executions.map(executionSummary), active_execution_id:row.active_execution_id || null, loop:parseJson(row.loop_state_json), workflow_version:row.workflow_version || null,
- job_dir:path.join(dataDir,'jobs',row.job_id),workspace_path:workspacePath(row.project_root || canonicalProjectRoot,row.job_id),...(row.from_job_id ? {from_job_id:row.from_job_id} : {}),...(row.pruned_at ? {pruned_at:row.pruned_at} : {})};
+ job_dir:path.join(dataDir,'jobs',row.job_id),...(isTalkMode(row.mode) ? {} : {workspace_path:workspacePath(row.project_root || canonicalProjectRoot,row.job_id)}),...(row.from_job_id ? {from_job_id:row.from_job_id} : {}),...(row.pruned_at ? {pruned_at:row.pruned_at} : {})};
 }
 const MAX_TRANSCRIPT_EVENTS = 500;
 const MAX_TRANSCRIPT_EVENT_CHARS = 12_000;
@@ -468,7 +475,7 @@ function readWorkflowsCollection() {
       edges: Array.isArray(w.edges) ? w.edges : [],
       before_run: w.before_run ?? null,
       after_run: Array.isArray(w.after_run) ? w.after_run : [],
-      mode: w.mode === 'room' ? 'room' : 'chain',
+      mode: WORKFLOW_MODES.includes(w.mode) ? w.mode : 'chain',
     });
   }
   if (!seen.has(parsed.defaultId)) return null;
@@ -2236,8 +2243,6 @@ function validateLinearChain(workflow, options = {}) {
  for (const worker of result.chain.slice(targetIndex,sourceIndex+1)) if (!getAdapter(worker.type)?.metadata?.().supportsResume) return {valid:false,error:`Worker '${worker.name}' adapter cannot resume repair sessions.`};
  return {...result,loop:{...edge,id:edge.id || `${edge.source}-${edge.target}`,max_passes:maxPasses,acceptance_checks:checks.checks,target_index:targetIndex,source_index:sourceIndex}};
 }
-// chain: workers run in order and pass handoffs; room: workers talk to each other (src/room.js).
-const WORKFLOW_MODES = ['chain', 'room'];
 function savedEdge(edge) {
  const base={id:String(edge.id || `${edge.source}-${edge.target}`).slice(0,100),source:String(edge.source),target:String(edge.target)};
  return edge.kind === 'loop' ? {...base,kind:'loop',criteria:edge.criteria,max_passes:edge.max_passes ?? 3,acceptance_checks:validateAcceptanceChecks(edge.acceptance_checks).checks} : base;
@@ -3869,6 +3874,15 @@ function finalizeAfterRunUncertain(jobId, reason) {
 
 // Adapter errors that mean "exited cleanly but the final report was unusable".
 const REPORT_CONTRACT_ERROR = /result contract|not valid JSON|without a final|did not emit a final|final result did not/i;
+// A worker process failure unrelated to its judgement (nonzero exit, provider/transient
+// error, malformed stream, stall), which Queen reruns automatically. Clean report-contract
+// failures, full time limits, startup failures, denied actions and coded errors are not.
+function rerunnableFailure(error) {
+ const message=String(error?.message || '');
+ if(error?.code || (!error?.exit && REPORT_CONTRACT_ERROR.test(message)) || /could not start|denied actions/i.test(message)) return false;
+ const category=classifyError(message);
+ return /stopped as stalled|malformed/i.test(message) || Boolean(error?.exit && !error.exit.timedOut) || category === 'transient' || category === 'provider_failure';
+}
 function controlsFor(jobId, executionId) {
  return db.prepare('SELECT kind,payload_json FROM worker_controls WHERE job_id = ? AND execution_id = ? ORDER BY rowid').all(jobId,executionId).map(r=>({kind:r.kind,...JSON.parse(r.payload_json)}));
 }
@@ -3895,6 +3909,12 @@ function acceptWorkerControl(jobId,nodeId,body,kind) {
  if(row.status !== 'running' || row.active_execution_id !== executionId || run?.node_id !== nodeId || run.status !== 'running') return {status:409,error:'Control targets a stale or inactive worker execution.'};
  if((run.placement === 'before-run') !== (kind === 'before-run')) return {status:409,error:'Control does not match the active execution placement.'};
  const loop=parseJson(row.loop_snapshot_json), evaluator=loop?.source === nodeId;
+ if(row.mode === 'talkback') {
+  const blocked=kind === 'finish' && body.status === 'blocked';
+  if(run.placement !== 'talkback' && !blocked) return {status:409,error:'You are answering a teammate\'s ask: put your answer in your final message.'};
+  if(kind === 'handoff' && !evaluator) return {status:409,error:'In a chain with talk-back your final message is passed to the next worker: no handoff is needed. End your turn with that message.'};
+  if(kind === 'finish' && !blocked && !evaluator && parseJson(row.chain_snapshot_json,[]).at(-1)?.id !== nodeId) return {status:409,error:'In a chain with talk-back your final message is passed to the next worker; only the last worker finishes the job. Use queenctl complete --blocked only if the work cannot be done.'};
+ }
  if(kind === 'complete' && !evaluator) return {status:409,error:'Only the active loop evaluator can complete the loop.'};
  if(kind === 'finish' && evaluator && body.status !== 'blocked') return {status:409,error:'Evaluator must request repair or loop completion.'};
  const existing=controlsFor(jobId,executionId);
@@ -4056,7 +4076,7 @@ function roomCompletion(jobId) {
 }
 
 // One turn of one worker: a fresh or resumed native session, answer = final message.
-async function runRoomTurn(jobId, row, worker, prompt, { depth, limitMs }) {
+async function runRoomTurn(jobId, row, worker, prompt, { depth, limitMs, placement = 'room', pass = null }) {
   const state = roomStates.get(jobId);
   const history = executionsFor(jobId);
   const resumeSessionId = history.filter((e) => e.node_id === worker.id && e.session_id).at(-1)?.session_id || null;
@@ -4064,13 +4084,13 @@ async function runRoomTurn(jobId, row, worker, prompt, { depth, limitMs }) {
   const paths = executionPaths({ dataDir, jobId, executionId, projectRoot: row.project_root || canonicalProjectRoot });
   await mkdir(paths.execution, { recursive: true, mode: 0o700 });
   await writeFile(paths.prompt, prompt, { mode: 0o600 });
-  const run = { execution_id: executionId, node_id: worker.id, placement: 'room', sequence: history.length + 1, depth,
+  const run = { execution_id: executionId, node_id: worker.id, placement, sequence: history.length + 1, depth, ...(pass ? { pass } : {}),
     status: 'running', result: null, error: null, error_category: null, session_id: null, resumed_from_session_id: resumeSessionId,
     prompt_path: paths.prompt, paths: { execution: paths.execution, prompt: paths.prompt, stderr: paths.stderr }, started_at: new Date().toISOString() };
   db.prepare('INSERT INTO node_executions VALUES(?,?,?,?,?)').run(executionId, jobId, worker.id, run.sequence, JSON.stringify(run));
   state.stack.push(executionId); state.depth.set(executionId, depth); state.turns += 1;
   db.prepare('UPDATE jobs SET active_execution_id = ? WHERE job_id = ?').run(executionId, jobId);
-  appendJobEvent(jobId, 'node.started', { nodeId: worker.id, payload: { adapter: worker.type, model: worker.model, execution_id: executionId, placement: 'room', depth } });
+  appendJobEvent(jobId, 'node.started', { nodeId: worker.id, payload: { adapter: worker.type, model: worker.model, execution_id: executionId, placement, depth, ...(pass ? { pass } : {}) } });
   updateJob(jobId, { activity: `Running ${worker.name}` });
   appendTranscriptEvent(jobId, worker.id, { kind: 'status', role: 'status', content: `Started ${worker.name}${depth ? ' (answering a teammate)' : ''}.`, execution_id: executionId });
   const cli = worker.type;
@@ -4100,7 +4120,7 @@ async function runRoomTurn(jobId, row, worker, prompt, { depth, limitMs }) {
     Object.assign(run, { status: 'succeeded', result: result.result, finished_at: new Date().toISOString() });
     persistExecution(jobId, run);
     appendTranscriptEvent(jobId, worker.id, { kind: 'result', role: 'assistant', content: result.result, milestone: true, execution_id: executionId });
-    appendJobEvent(jobId, 'node.completed', { nodeId: worker.id, payload: { execution_id: executionId, placement: 'room' } });
+    appendJobEvent(jobId, 'node.completed', { nodeId: worker.id, payload: { execution_id: executionId, placement } });
     return { ok: true, text: result.result, executionId };
   } catch (error) {
     const message = scrubOpaqueTokens(error?.message || 'Worker process failed.', [worker.model]);
@@ -4108,7 +4128,7 @@ async function runRoomTurn(jobId, row, worker, prompt, { depth, limitMs }) {
     Object.assign(run, { status: 'failed', error: message, error_category: category, finished_at: new Date().toISOString() });
     persistExecution(jobId, run);
     appendTranscriptEvent(jobId, worker.id, { kind: 'status', role: 'status', content: `Turn failed: ${message}`, milestone: true, execution_id: executionId });
-    return { ok: false, error: message, category, executionId };
+    return { ok: false, error: message, category, executionId, cause: error };
   } finally {
     untrackChild(jobId, worker.id);
     state.stack.splice(state.stack.lastIndexOf(executionId), 1);
@@ -4119,7 +4139,7 @@ async function runRoomTurn(jobId, row, worker, prompt, { depth, limitMs }) {
 // queenctl ask: start (or join) an ask and return its id; the client long-polls for the answer.
 function roomAsk(jobId, { from, to, text, execution_id: askerExecution }) {
   const row = jobSelect.get(jobId); const state = roomStates.get(jobId);
-  if (!row || row.mode !== 'room') return { status: 409, error: 'This job is not a team room.' };
+  if (!row || !isTalkMode(row.mode)) return { status: 409, error: 'This job is not a team room or a chain with talk-back.' };
   if (row.status !== 'running' || !state) return { status: 409, error: 'The job is not running.' };
   const roster = roomRoster(row); const target = roster.find((w) => w.id === to);
   if (!roster.some((w) => w.id === from)) return { status: 400, error: `Unknown sender '${from}'.` };
@@ -4150,7 +4170,10 @@ function roomAsk(jobId, { from, to, text, execution_id: askerExecution }) {
   addRoomMessage(jobId, { kind: 'ask', from, to, text: ask.text, askId, executionId: askerExecution });
   ask.promise = (async () => {
     const firstTurn = !executionsFor(jobId).some((e) => e.node_id === to && e.session_id);
-    const brief = firstTurn ? buildRoomBrief({ worker: target, roster, workOrder: row.work_order, workOrderPath: path.join(dataDir, 'jobs', jobId, 'snapshot', 'work-order.md'), jobId, starter: false, flow: roster.map((w) => w.id).join(' → ') }) : '';
+    const workOrderPath = path.join(dataDir, 'jobs', jobId, 'snapshot', 'work-order.md');
+    const brief = !firstTurn ? '' : row.mode === 'talkback'
+      ? buildTalkbackBrief({ worker: target, roster, workOrder: row.work_order, workOrderPath, jobId, loop: parseJson(row.loop_snapshot_json) })
+      : buildRoomBrief({ worker: target, roster, workOrder: row.work_order, workOrderPath, jobId, starter: false, flow: roster.map((w) => w.id).join(' → ') });
     const turn = await runRoomTurn(jobId, row, target, buildAskPrompt({ from, text: ask.text, notes: drainRoomInbox(jobId, to), brief }), { depth, limitMs: ROOM_ASK_LIMIT_MS });
     state.busy.delete(to);
     if (!turn.ok) { ask.status = 'failed'; ask.error = `${to} could not answer: ${turn.error}`; return; }
@@ -4170,7 +4193,7 @@ async function roomAskResult(jobId, askId, waitMs) {
 }
 function roomTell(jobId, { from, to, text }) {
   const row = jobSelect.get(jobId);
-  if (!row || row.mode !== 'room') return { status: 409, error: 'This job is not a team room.' };
+  if (!row || !isTalkMode(row.mode)) return { status: 409, error: 'This job is not a team room or a chain with talk-back.' };
   if (row.status !== 'running') return { status: 409, error: 'The job is not running.' };
   const roster = roomRoster(row);
   if (from !== 'queen' && !roster.some((w) => w.id === from)) return { status: 400, error: `Unknown sender '${from}'.` };
@@ -4183,9 +4206,15 @@ function roomTell(jobId, { from, to, text }) {
 }
 function roomRead(jobId, peer) {
   const row = jobSelect.get(jobId);
-  if (!row || row.mode !== 'room') return { status: 409, error: 'This job is not a team room.' };
-  const last = executionsFor(jobId).filter((e) => e.node_id === peer && e.placement === 'room' && e.status === 'succeeded').at(-1);
+  if (!row || !isTalkMode(row.mode)) return { status: 409, error: 'This job is not a team room or a chain with talk-back.' };
+  const last = executionsFor(jobId).filter((e) => e.node_id === peer && (e.placement === 'room' || e.placement === 'talkback') && e.status === 'succeeded').at(-1);
   return { status: 200, peer, message: last?.result || null };
+}
+
+// AGY loads hooks from the directories it is given with --add-dir; the job record is one.
+async function writeAgyRoomHook(jobDir) {
+  await mkdir(path.join(jobDir, '.agents'), { recursive: true, mode: 0o700 });
+  await writeFile(path.join(jobDir, '.agents', 'hooks.json'), agyHooksFile(liveHookCommand(workerQueenctl, 'agy')), { mode: 0o600 });
 }
 
 // The room's driver: the starting worker holds the floor until someone completes the job.
@@ -4194,9 +4223,7 @@ async function runRoom(jobId, row, chain, nodeRuns, beforeInput) {
   try {
     const roster = roomRoster(row); const starter = roster[0];
     const jobDir = path.join(dataDir, 'jobs', jobId);
-    // AGY loads hooks from the directories it is given with --add-dir; the job record is one.
-    await mkdir(path.join(jobDir, '.agents'), { recursive: true, mode: 0o700 });
-    await writeFile(path.join(jobDir, '.agents', 'hooks.json'), agyHooksFile(liveHookCommand(workerQueenctl, 'agy')), { mode: 0o600 });
+    await writeAgyRoomHook(jobDir);
     const fail = (error, errorCategory) => {
       const i = Math.max(0, nodeRuns.findIndex((n) => n.status === 'running'));
       stopJobFromNode(jobId, chain[i], nodeRuns, i, { error, errorCategory });
@@ -4237,6 +4264,119 @@ async function runRoom(jobId, row, chain, nodeRuns, beforeInput) {
     return fail(`The room used its ${ROOM_MAX_STARTER_TURNS} turns for ${starter.name} without completing the job.`, 'room_turn_limit');
   } finally {
     roomStates.delete(jobId);
+  }
+}
+
+// ---- Chain + talk-back (mode 'talkback'): see src/talkback.js for the model. ---------
+// Steps run in chain order as room turns (placement 'talkback', depth 0), so workers can
+// use the room broker while they work. A step's result is its final message.
+async function runTalkback(jobId, row, chain, nodeRuns, beforeInput) {
+  roomStates.set(jobId, createRoomState());
+  try {
+    const roster = roomRoster(row);
+    const jobDir = path.join(dataDir, 'jobs', jobId);
+    const workOrderPath = path.join(jobDir, 'snapshot', 'work-order.md');
+    const loop = parseJson(row.loop_snapshot_json);
+    let loopState = parseJson(jobSelect.get(jobId)?.loop_state_json);
+    await writeAgyRoomHook(jobDir);
+    const running = () => jobSelect.get(jobId)?.status === 'running';
+    const hasSession = (id) => executionsFor(jobId).some((e) => e.node_id === id && e.session_id);
+    let pass = 1, repair = null, previous = null, result = null;
+    for (let i = 0; i < chain.length; i += 1) {
+      if (!running()) return null;
+      const worker = chain[i];
+      const fail = (error, errorCategory) => { stopJobFromNode(jobId, worker, nodeRuns, i, { error, errorCategory }); return null; };
+      const inBody = Boolean(loop) && i >= loop.target_index && i <= loop.source_index;
+      const isEvaluator = Boolean(loop) && i === loop.source_index;
+      if (inBody && pass > 1 && !hasSession(worker.id)) return fail('Worker session is unavailable; repair step was not started.', 'session_unavailable');
+      try { await assertSkillsReadable(jobId, worker); } catch (error) { return fail(error.message, 'contract_violation'); }
+      const prompt = buildStepPrompt({ worker, position: i + 1, total: chain.length, next: roster[i + 1] || null,
+        brief: hasSession(worker.id) ? '' : buildTalkbackBrief({ worker, roster, workOrder: row.work_order, workOrderPath, jobId, loop }),
+        beforeReport: i === 0 && pass === 1 ? beforeInput?.handoff : null,
+        repair: inBody && i === loop.target_index ? repair : null, previous,
+        loopPass: inBody ? { pass, max_passes: loop.max_passes } : null,
+        notes: drainRoomInbox(jobId, worker.id),
+        evaluator: isEvaluator ? { pass, max_passes: loop.max_passes, criteria: loop.criteria, target: loop.target } : null });
+      nodeRuns[i] = { ...nodeRuns[i], status: 'running', result: null, handoff: null, error: null, error_category: null, finished_at: null, duration_ms: null, pass: inBody ? pass : 1, started_at: new Date().toISOString() };
+      updateJob(jobId, { node_runs_json: JSON.stringify(nodeRuns) });
+      const stepTurn = (text) => runRoomTurn(jobId, row, worker, text, { depth: 0, limitMs: 0, placement: 'talkback', pass: nodeRuns[i].pass });
+      let turn = await stepTurn(prompt);
+      // Process failures unrelated to the work are rerun like a chain worker's, in the
+      // captured session when there is one; never once a decision or block was staged.
+      for (let retries = 1; !turn.ok && retries <= workerRetries && rerunnableFailure(turn.cause) && running()
+        && !controlsFor(jobId, turn.executionId).length && roomCompletion(jobId)?.status !== 'blocked'; retries += 1) {
+        nodeRuns[i].retries = retries;
+        appendJobEvent(jobId, 'node.retried', { nodeId: worker.id, payload: { execution_id: turn.executionId, attempt: retries, error_category: turn.category } });
+        appendTranscriptEvent(jobId, worker.id, { kind: 'status', role: 'status', content: `Worker attempt failed (${turn.category}); rerunning automatically (${retries} of ${workerRetries}).`, milestone: true, execution_id: turn.executionId });
+        if (workerRetryDelayMs) await new Promise((resolve) => setTimeout(resolve, workerRetryDelayMs));
+        if (!running()) return null;
+        turn = await stepTurn(hasSession(worker.id) ? STEP_RETRY_NOTE : `${STEP_RETRY_NOTE}\n\n${prompt}`);
+      }
+      const decisionOf = (t) => { try { return loopDecision({}, controlsFor(jobId, t.executionId)); } catch { return null; } };
+      const textMissing = (t) => !t.ok && /without a final message/.test(t.error || '');
+      // One reminder in the same session when the step ends without its result.
+      if (running() && roomCompletion(jobId)?.status !== 'blocked' && hasSession(worker.id)
+        && (isEvaluator ? !decisionOf(turn) && (turn.ok || textMissing(turn)) : textMissing(turn))) {
+        appendJobEvent(jobId, 'node.nudged', { nodeId: worker.id, payload: { placement: 'talkback', execution_id: turn.executionId } });
+        turn = await runRoomTurn(jobId, row, worker, isEvaluator ? EVALUATOR_NUDGE : STEP_NUDGE, { depth: 0, limitMs: 0, placement: 'talkback', pass: nodeRuns[i].pass });
+      }
+      if (!running()) return null;
+      const last = executionsFor(jobId).find((e) => e.execution_id === turn.executionId);
+      Object.assign(nodeRuns[i], { execution_id: turn.executionId, session_id: last?.session_id || null });
+      const blocked = roomCompletion(jobId);
+      if (blocked?.status === 'blocked') { nodeRuns[i].result = blocked.result; return fail(scrubOpaqueTokens(`${worker.name} reported that it could not complete the work: ${blocked.result}`), 'worker_blocked'); }
+      const decision = isEvaluator ? decisionOf(turn) : null;
+      if (isEvaluator && !decision) return fail(turn.ok || textMissing(turn) ? `${worker.name} did not decide: it must run queenctl loop complete or queenctl loop repair.` : `${worker.name}: ${turn.error}`, turn.ok || textMissing(turn) ? 'loop_decision_invalid' : turn.category);
+      if (!isEvaluator && !turn.ok) return fail(`${worker.name}: ${turn.error}`, textMissing(turn) ? 'handoff_missing' : turn.category);
+      // The last worker may finish with queenctl complete; its summary is the result.
+      const finished = controlsFor(jobId, turn.executionId).find((c) => c.kind === 'finish' && c.status === 'completed')?.result;
+      const text = finished || (turn.ok ? turn.text : decision?.evidence || decision?.feedback || '');
+      Object.assign(nodeRuns[i], { status: 'succeeded', result: text });
+      finishNodeTiming(nodeRuns[i]);
+      updateJob(jobId, { activity: `${worker.name} completed`, node_runs_json: JSON.stringify(nodeRuns) });
+      if (decision) {
+        let checks = { status: 'passed', results: [] };
+        if (decision.decision === 'complete') checks = await runAcceptanceChecks(jobId, row.project_root || canonicalProjectRoot, loop.acceptance_checks, nodeRuns.slice(loop.target_index, loop.source_index + 1), { loop: true });
+        if (!running()) return null;
+        loopState = { ...loopState, pass, rounds: [...(loopState?.rounds || []), { pass, evaluator_execution_id: turn.executionId, ...decision, check_status: checks?.status, check_results: checks?.results || [] }], latest_findings: decision.feedback || decision.evidence };
+        if (checks?.status === 'unknown') {
+          loopState = { ...loopState, status: 'failed', latest_findings: checks.results.filter((r) => r.status !== 'passed').map((r) => r.evidence).join('\n') };
+          updateJob(jobId, { loop_state_json: JSON.stringify(loopState) });
+          return fail('Loop acceptance checks are unknown; evaluation cannot safely continue.', 'loop_checks_unknown');
+        }
+        if (decision.decision === 'repeat' || checks?.status === 'failed') {
+          const feedback = decision.feedback || `Machine acceptance checks failed:\n${checks.results.filter((r) => r.status !== 'passed').map((r) => r.evidence).join('\n')}`;
+          loopState.latest_findings = feedback;
+          if (pass >= loop.max_passes) {
+            loopState.status = 'failed'; updateJob(jobId, { loop_state_json: JSON.stringify(loopState) });
+            return fail(`Repair loop exhausted ${loop.max_passes} total passes. Latest findings: ${feedback}`, 'loop_exhausted');
+          }
+          repair = { from: worker.id, feedback };
+          pass += 1; loopState.pass = pass; loopState.status = 'running';
+          updateJob(jobId, { loop_state_json: JSON.stringify(loopState), node_runs_json: JSON.stringify(nodeRuns) });
+          appendJobEvent(jobId, 'loop.repeated', { nodeId: worker.id, payload: { execution_id: turn.executionId, pass } });
+          i = loop.target_index - 1;
+          continue;
+        }
+        loopState.status = 'accepted'; updateJob(jobId, { loop_state_json: JSON.stringify(loopState) });
+        appendJobEvent(jobId, 'loop.accepted', { nodeId: worker.id, payload: { execution_id: turn.executionId, pass } });
+      }
+      previous = { from: worker.id, text: clipStepMessage(text) };
+      result = text;
+    }
+    return { nodeRuns, result };
+  } finally {
+    roomStates.delete(jobId);
+  }
+}
+
+async function assertSkillsReadable(jobId, worker) {
+  for (const skill of Array.isArray(worker.skills) ? worker.skills : []) {
+    const skillId = typeof skill === 'string' ? skill : (skill.id || '');
+    const checkPath = skill.snapshotPath || (skillId ? path.join(dataDir, 'jobs', jobId, 'snapshot', 'skills', skillId, 'SKILL.md') : null);
+    if (!checkPath) throw new Error(`Worker '${worker.name}' has invalid skill assignment.`);
+    try { await access(checkPath, fsConstants.R_OK); }
+    catch { throw new Error(`Assigned skill '${skill.name || skill.id || skill}' path cannot be read: ${checkPath}`); }
   }
 }
 
@@ -4305,8 +4445,8 @@ async function runJobOwned(jobId, claimedRoot) {
   let pass=1,repair=null;
   if(loopState) updateJob(jobId,{loop_state_json:JSON.stringify({...loopState,status:'running'})});
 
-  if (row.mode === 'room') {
-    const outcome = await runRoom(jobId, row, chain, nodeRuns, beforeInput);
+  if (isTalkMode(row.mode)) {
+    const outcome = await (row.mode === 'room' ? runRoom : runTalkback)(jobId, row, chain, nodeRuns, beforeInput);
     if (!outcome || jobSelect.get(jobId)?.status !== 'running') return;
     nodeRuns = outcome.nodeRuns; roomResult = outcome.result;
     updateJob(jobId, { node_runs_json: JSON.stringify(nodeRuns), active_execution_id: null });
@@ -4349,20 +4489,7 @@ async function runJobOwned(jobId, claimedRoot) {
     let rawResult;
     const handoffEnabled = worker.handoff_enabled !== false;
     try {
-      if (Array.isArray(worker.skills)) {
-        for (const skill of worker.skills) {
-          const skillId = typeof skill === 'string' ? skill : (skill.id || '');
-          const checkPath = skill.snapshotPath || (skillId ? path.join(dataDir, 'jobs', jobId, 'snapshot', 'skills', skillId, 'SKILL.md') : null);
-          if (!checkPath) {
-            throw new Error(`Worker '${worker.name}' has invalid skill assignment.`);
-          }
-          try {
-            await access(checkPath, fsConstants.R_OK);
-          } catch {
-            throw new Error(`Assigned skill '${skill.name || skill.id || skill}' path cannot be read: ${checkPath}`);
-          }
-        }
-      }
+      await assertSkillsReadable(jobId, worker);
 
       const inputs=executionInputs(jobId,worker,i,chain,loop,repair);
       if(beforeInput && i === 0 && pass === 1) inputs.unshift(beforeInput);
@@ -4438,12 +4565,8 @@ async function runJobOwned(jobId, claimedRoot) {
         for (;;) {
           try { return await invoke(attemptPrompt, attemptSessionId); }
           catch (error) {
-            const message = String(error?.message || '');
-            const cleanContract = !error?.exit && !error?.code && REPORT_CONTRACT_ERROR.test(message);
-            const category = error?.code || classifyError(message);
-            const rerunnable = !cleanContract && !error?.code && !/could not start|denied actions/i.test(message) && (
-              /stopped as stalled|malformed/i.test(message) || (error?.exit && !error.exit.timedOut)
-              || category === 'transient' || category === 'provider_failure');
+            const category = error?.code || classifyError(String(error?.message || ''));
+            const rerunnable = rerunnableFailure(error);
             // A report already staged by this execution keeps the existing rule:
             // a process failure after it fails the worker rather than inviting a second decision.
             if (!rerunnable || controlsFor(jobId, executionId).length || (nodeRuns[i].retries || 0) >= workerRetries || jobSelect.get(jobId)?.status !== 'running') throw error;
@@ -4944,6 +5067,16 @@ async function apiOwned(req, res) {
    if(!forward.valid) return send(res,400,{error:forward.error});
    const ordered=forward.chain,edge=body.workflow.edges?.find(e=>e.kind === 'loop');
    const workerIndex=ordered.indexOf(worker),predecessor=ordered[workerIndex-1];
+   if(isTalkMode(body.workflow.mode)) {
+    // Talk modes: the brief plus, for talk-back, the first-pass step instructions.
+    const roster=ordered.map(w=>({...w,summary:roleSummary(w)})),self=roster[workerIndex],workOrder='[unchanged original work order]';
+    if(body.workflow.mode === 'room') return send(res,200,{prompt:buildRoomBrief({worker:self,roster,workOrder,starter:workerIndex === 0,flow:roster.map(w=>w.id).join(' → ')})});
+    const loop=edge ? {...edge,max_passes:edge.max_passes ?? 3} : null;
+    return send(res,200,{prompt:buildStepPrompt({worker:self,position:workerIndex+1,total:roster.length,next:roster[workerIndex+1] || null,
+     brief:buildTalkbackBrief({worker:self,roster,workOrder,loop}),beforeReport:workerIndex === 0 && body.workflow.before_run ? '[before-run report]' : null,
+     previous:predecessor ? {from:predecessor.id,text:`[${predecessor.id}'s final message]`} : null,
+     evaluator:loop?.source === worker.id ? {pass:1,max_passes:loop.max_passes,criteria:loop.criteria,target:loop.target} : null})});
+   }
    const targetIndex=ordered.findIndex(n=>n.id === edge?.target),sourceIndex=ordered.findIndex(n=>n.id === edge?.source);
    const loop=edge && workerIndex >= targetIndex && workerIndex <= sourceIndex ? {...edge,pass:1,is_evaluator:edge.source === worker.id,guidance:edge.source === worker.id ? EVALUATOR_GUIDANCE : ''}:null;
    const previewSources=[...(predecessor && predecessor.handoff_enabled !== false ? [predecessor.id]:[]),...(worker.context_sources || [])];
@@ -5349,7 +5482,7 @@ async function apiOwned(req, res) {
       version: (defaultRaw.version || 0) + 1,
       active: true,
       // Legacy single-workflow clients never send a mode: keep the stored one.
-      mode: defaultRaw.mode === 'room' ? 'room' : 'chain',
+      mode: WORKFLOW_MODES.includes(defaultRaw.mode) ? defaultRaw.mode : 'chain',
       nodes: savedNodes,
       edges: savedEdges,
       before_run: savedBeforeRun,
@@ -5694,14 +5827,14 @@ async function apiOwned(req, res) {
       JSON.stringify(acceptanceChecks.checks || []), acceptanceStatus, selectedRaw.id, selectedRaw.name,
       beforeRunSnapshot ? JSON.stringify(beforeRunSnapshot) : null, JSON.stringify(afterRunSnapshot), null,validation.loop ? JSON.stringify(validation.loop) : null,
       validation.loop ? JSON.stringify({...validation.loop,pass:1,status:'pending',rounds:[],latest_findings:null}) : null,currentWorkflow.version,
-      beforeRunSkip ? JSON.stringify(beforeRunSkip) : null, fromJobId, currentWorkflow.mode === 'room' ? 'room' : 'chain'
+      beforeRunSkip ? JSON.stringify(beforeRunSkip) : null, fromJobId, WORKFLOW_MODES.includes(currentWorkflow.mode) ? currentWorkflow.mode : 'chain'
     );
     jobAccepted = true;
     appendJobEvent(jobId, 'job.accepted', {
       payload: { submission_id: submissionId, project_root: projectRoot, node_ids: chain.map((w) => w.id), workflow_id: selectedRaw.id, workflow_name: selectedRaw.name, after_run_ids: afterRunSnapshot.map((w) => w.id), ...(beforeRunSkip ? { before_run_skipped: beforeRunSkip.id } : {}), ...(fromJobId ? { from_job_id: fromJobId } : {}) },
     });
     broadcastJob(jobSelect.get(jobId), 'job-created');
-    send(res, 202, { job_id: jobId, submission_id: submissionId, project_root: projectRoot, status: 'queued', idempotent_replay: false, workflow_id: selectedRaw.id, workflow_name: selectedRaw.name, workspace_path: workspacePath(projectRoot, jobId), ...(fromJobId ? { from_job_id: fromJobId } : {}) });
+    send(res, 202, { job_id: jobId, submission_id: submissionId, project_root: projectRoot, status: 'queued', idempotent_replay: false, workflow_id: selectedRaw.id, workflow_name: selectedRaw.name, ...(isTalkMode(currentWorkflow.mode) ? {} : { workspace_path: workspacePath(projectRoot, jobId) }), ...(fromJobId ? { from_job_id: fromJobId } : {}) });
     setImmediate(() => tryDispatch());
     return;
     } finally {
@@ -5772,7 +5905,7 @@ async function apiOwned(req, res) {
     else if (action === 'read' && req.method === 'GET') result = roomRead(jobId, url.searchParams.get('peer') || '');
     else if (action === 'inbox' && req.method === 'POST') {
       const body = await readJson(req);
-      const notes = row.mode === 'room' && row.status === 'running' && isValidWorkerId(body.node_id) ? drainRoomInbox(jobId, body.node_id) : '';
+      const notes = isTalkMode(row.mode) && row.status === 'running' && isValidWorkerId(body.node_id) ? drainRoomInbox(jobId, body.node_id) : '';
       result = { status: 200, notes, hook_output: body.hook ? hookOutput(body.hook, notes) : undefined };
     } else result = { status: 405, error: 'Unsupported room request.' };
     const { status, ...payload } = result; return send(res, status, payload);

@@ -72,7 +72,7 @@ export interface AfterRunRun {
   exit?: NodeExit | null;
 }
 
-export type WorkflowMode = 'chain' | 'room';
+export type WorkflowMode = 'chain' | 'room' | 'talkback';
 
 export interface WorkflowDef {
   id: string;
