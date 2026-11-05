@@ -4016,13 +4016,16 @@ async function runBeforeRun(jobId, worker, workOrder, projectRoot) {
 // One in-memory broker state per running room job. Turns run one at a time: the
 // starting worker holds the floor; a teammate runs only while a worker waits on its ask.
 const roomStates = new Map();
-// Token balance for a room: work tokens (uncached input + output) all workers have spent on the job.
-// 0 turns the budget off. At 75% the starter gets one note, at 100% new asks are refused.
+// Token balance for a room: work tokens (uncached input + output) the teammates have spent answering the
+// starter. The starter's own turns are not counted (the starter is the one doing the work, usually the
+// cheap model; the budget caps how much the others can be asked for). 0 turns the budget off. At 75% the
+// starter gets one note, at 100% new asks are refused.
 const ROOM_TOKEN_BUDGET = (() => { const v = Number(process.env.QUEEN_ROOM_TOKEN_BUDGET ?? 0); return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0; })();
 function roomSpend(jobId) {
   const byWorker = {};
+  const starterId = roomRoster(jobSelect.get(jobId))[0]?.id;
   for (const e of executionsFor(jobId)) if (e.placement === 'room' && e.usage) { const w = byWorker[e.node_id] ||= { work: 0, turns: 0 }; w.work += Math.max(0, e.usage.input - e.usage.cached) + e.usage.output; w.turns += e.usage.turns; }
-  return { by_worker: byWorker, work: Object.values(byWorker).reduce((n, w) => n + w.work, 0), budget: ROOM_TOKEN_BUDGET || null };
+  return { by_worker: byWorker, work: Object.entries(byWorker).reduce((n, [id, w]) => n + (id === starterId ? 0 : w.work), 0), starter: starterId || null, budget: ROOM_TOKEN_BUDGET || null };
 }
 const ROOM_ASK_LIMIT_MS = (() => { const v = Number(process.env.QUEEN_ROOM_ASK_TIMEOUT_MS ?? 900_000); return Number.isFinite(v) && v >= 0 ? v : 900_000; })();
 const ROOM_CACHE_MS = 600_000;
@@ -4132,10 +4135,10 @@ function roomAsk(jobId, { from, to, text, execution_id: askerExecution }) {
   for (const [askId, ask] of state.asks) if (ask.key === key && ask.status === 'pending') return { status: 200, ask_id: askId, joined: true };
   if (ROOM_TOKEN_BUDGET) {
     const { work } = roomSpend(jobId);
-    if (work >= ROOM_TOKEN_BUDGET) return { status: 409, error: `The team's token budget is used up (${work} of ${ROOM_TOKEN_BUDGET}). Do not ask more questions: finish with what you have (queenctl complete, or --blocked if it is not good enough).` };
+    if (work >= ROOM_TOKEN_BUDGET) return { status: 409, error: `Your teammates' token budget is used up (${work} of ${ROOM_TOKEN_BUDGET}). Do not ask more questions: finish with what you have (queenctl complete, or --blocked if it is not good enough).` };
     if (work >= ROOM_TOKEN_BUDGET * 0.75 && !state.budgetWarned) {
       state.budgetWarned = true;
-      addRoomMessage(jobId, { kind: 'tell', from: 'queen', to: roster[0].id, text: `Token budget: the team has used ${work} of ${ROOM_TOKEN_BUDGET} tokens. Ask only what is essential and wrap up soon.` });
+      addRoomMessage(jobId, { kind: 'tell', from: 'queen', to: roster[0].id, text: `Token budget: your teammates have spent ${work} of ${ROOM_TOKEN_BUDGET} tokens answering you. Ask only what is essential and wrap up soon.` });
     }
   }
   const depth = (state.depth.get(askerExecution) ?? 0) + 1;
