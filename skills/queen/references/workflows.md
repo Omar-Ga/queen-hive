@@ -126,6 +126,7 @@ worker's prompt; you never write them into instructions.
   An ask has a time limit (`QUEEN_ROOM_ASK_TIMEOUT_MS`, default 15 minutes), an
   identical repeat is answered from a cache, and a teammate answering an ask
   may ask one more teammate but no deeper.
+- Token balance: each execution and the job report `usage` (uncached work = input - cached + output), and `queenctl room <job-id>` ends with spend per worker. Put the cheap model where tokens pile up (the coder) and the heavy model where few are needed (an owner who answers questions about requirements); a heavy reviewer that reads and tests the code costs as much as doing the work. `QUEEN_ROOM_TOKEN_BUDGET` caps a room's work tokens. In trials a cheap solo worker with the full spec matched teams, so use a room for knowledge only a teammate has, not as a quality add-on (`benchmarks/collab/README.md`).
 - Notes reach a working teammate between its steps (Claude, AGY, and Codex once
   `queenctl room trust-codex` has been run; `queenctl doctor` checks it), or at
   its next turn otherwise. Follow a running room with `queenctl room <job-id>`;

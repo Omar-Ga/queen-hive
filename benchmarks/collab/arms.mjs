@@ -37,14 +37,16 @@ const OWNER_CHAIN = (spec) => `You own the specification for this job; the Coder
 const BLIND_CODER = 'You write the implementation in solution.js and get the visible examples passing. There is no written specification available to you: the examples show the expected behaviour.';
 const OWNER_CODER_ROOM = `You write the implementation in solution.js and get the visible examples passing. You do not have the specification: the Owner does. Before you start and whenever a rule is unclear, ask the Owner (for example: "list every rule, edge case and error condition I must implement"), then implement exactly what it says. When you think you are done, ask the Owner whether anything in your approach contradicts the spec, and finish.`;
 const OWNER_CODER_CHAIN = 'You write the implementation in solution.js from the Owner\'s handoff and get the visible examples passing. Re-read the handoff rule by rule and test your own edge cases before you finish.';
-const ownerTeam = (name, mode, ownerText, coderText) => {
-  const owner = node('owner', 'Owner', LUNA, ownerText, 100), coder = node('coder', 'Coder', FLASH, coderText, 400);
+const ownerTeam = (name, mode, ownerText, coderText, ownerModel = LUNA) => {
+  const owner = node('owner', 'Owner', ownerModel, ownerText, 100), coder = node('coder', 'Coder', FLASH, coderText, 400);
   // a room starts with its first worker: the coder; a chain starts with the owner
   const nodes = mode === 'room' ? [coder, { ...owner, position: { x: 400, y: 120 } }] : [owner, coder];
   return { name, mode, nodes, edges: edges(nodes.map((n) => n.id)) };
 };
 
 export const ARMS = {
+  'flash-owner-room-h': { hideSpec: true, workflow: (label, spec) => ownerTeam(`bench ${label}`, 'room', OWNER_ROOM(spec), OWNER_CODER_ROOM, HAIKU) },
+  'flash-owner-chain-h': { hideSpec: true, workflow: (label, spec) => ownerTeam(`bench ${label}`, 'chain', OWNER_CHAIN(spec), OWNER_CODER_CHAIN, HAIKU) },
   'blind-flash': { hideSpec: true, workflow: (label) => ({ name: `bench ${label}`, mode: 'chain', nodes: [node('solo', 'Solo', FLASH, BLIND_CODER, 100)], edges: [] }) },
   'flash-owner-room': { hideSpec: true, workflow: (label, spec) => ownerTeam(`bench ${label}`, 'room', OWNER_ROOM(spec), OWNER_CODER_ROOM) },
   'flash-owner-chain': { hideSpec: true, workflow: (label, spec) => ownerTeam(`bench ${label}`, 'chain', OWNER_CHAIN(spec), OWNER_CODER_CHAIN) },

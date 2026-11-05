@@ -24,6 +24,10 @@ const reps = Number(arg('reps', '1'));
 const parallel = Number(arg('parallel', '2'));
 const timeoutMs = Number(arg('timeout-min', '45')) * 60000;
 const repoRoot = path.resolve(here, '../..');
+// --retry-from <results.jsonl>: keep that file's succeeded runs, queue only the others (quota or outage failures);
+// --delay-min <n>: wait before starting (for a provider quota that resets later).
+const retryFrom = arg('retry-from');
+const delayMin = Number(arg('delay-min', '0'));
 
 const freePort = () => new Promise((resolve) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -142,11 +146,13 @@ async function runOne(service, { taskId, armId, rep }) {
 }
 
 await mkdir(outDir, { recursive: true });
+const kept = retryFrom ? (await readFile(retryFrom, 'utf8')).trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.status === 'succeeded') : [];
+if (delayMin > 0) { console.log(`waiting ${delayMin} min before starting`); await sleep(delayMin * 60000); }
 const service = await startService();
 process.on('exit', () => service.child.kill('SIGTERM'));
-const allRecords = [];
+const allRecords = [...kept];
 const queue = [];
-for (let rep = 1; rep <= reps; rep++) for (const taskId of taskIds) for (const armId of armIds) queue.push({ taskId, armId, rep });
+for (let rep = 1; rep <= reps; rep++) for (const taskId of taskIds) for (const armId of armIds) if (!kept.some((r) => r.label === `${taskId}.${armId}.${rep}`)) queue.push({ taskId, armId, rep });
 const results = [];
 await Promise.all(Array.from({ length: parallel }, async () => {
   while (queue.length) {
