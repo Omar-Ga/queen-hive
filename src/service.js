@@ -4041,7 +4041,7 @@ const roomStates = new Map();
 const ROOM_TOKEN_BUDGET = (() => { const v = Number(process.env.QUEEN_ROOM_TOKEN_BUDGET ?? 0); return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0; })();
 function roomSpend(jobId) {
   const byWorker = {};
-  for (const e of executionsFor(jobId)) if (e.placement === 'room' && e.usage) { const w = byWorker[e.node_id] ||= { work: 0, turns: 0 }; w.work += Math.max(0, e.usage.input - e.usage.cached) + e.usage.output; w.turns += e.usage.turns; }
+  for (const e of executionsFor(jobId)) if ((e.placement === 'room' || e.placement === 'talkback') && e.usage) { const w = byWorker[e.node_id] ||= { work: 0, turns: 0 }; w.work += Math.max(0, e.usage.input - e.usage.cached) + e.usage.output; w.turns += e.usage.turns; }
   return { by_worker: byWorker, work: Object.values(byWorker).reduce((n, w) => n + w.work, 0), budget: ROOM_TOKEN_BUDGET || null };
 }
 const ROOM_ASK_LIMIT_MS = (() => { const v = Number(process.env.QUEEN_ROOM_ASK_TIMEOUT_MS ?? 900_000); return Number.isFinite(v) && v >= 0 ? v : 900_000; })();
