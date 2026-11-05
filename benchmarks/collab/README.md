@@ -59,6 +59,8 @@ What this says:
 - Regex is near the ceiling for both teams (the task is mostly known ECMAScript semantics); blind Flash's zeros there are the forbidden-native-regex rule, which only the spec states.
 - The reference (Haiku, full spec) is the case where a team has nothing to add on quality: use a room for knowledge only a teammate holds.
 
+The shipped `owner-and-coder` catalog template, used exactly as a user would get it (`queenctl workflow create --from owner-and-coder`, Flash on the Coder, Haiku on the Spec Owner, the requirements appended to the Owner's instructions), 3 tasks x 3 runs, all isolated, all 9 jobs succeeded: sql 99.7%, sheet 96.6%, regex 99.5%, mean **98.6%** (worst run 93%) at **43k heavy tokens per job** (sql 48k, sheet 53k, regex 29k), 9% of all tokens heavy. Same quality as the hand-written Owner prompt above (99.1% at 38k) and 3.5x fewer heavy tokens than Haiku alone (151k). The Owner wording written after the regex failure (list every constraint, including forbidden approaches) did not regress anything: the regex runs scored 305, 305 and 300 of 305.
+
 Second pairing, a Codex (`gpt-6-luna`, high) Owner instead of Haiku, same Gemini Flash coder, 2 runs per cell (12 jobs, all isolated; one chain job was marked failed by a Gemini error after its code scored 305/305 and is counted at that score):
 
 | arm | sql | sheet | regex | mean | worst run | heavy tokens / job |

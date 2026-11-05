@@ -1,5 +1,8 @@
 // The benchmark arms. Every arm uses the same weak models and the same work order; only the
 // organisation differs. `solo-*` is the baseline: one worker doing everything itself.
+import { loadCatalog, templateWorkflow } from '../../src/catalog.js';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 const HAIKU = { type: 'claude', model: 'haiku', effort: 'medium' };
 const LUNA = { type: 'codex', model: 'gpt-6-luna', effort: 'high' };
 const FLASH = { type: 'agy', model: 'gemini-3.8-flash-medium' };
@@ -44,7 +47,19 @@ const ownerTeam = (name, mode, ownerText, coderText, ownerModel = LUNA) => {
   return { name, mode, nodes, edges: edges(nodes.map((n) => n.id)) };
 };
 
+// The shipped `owner-and-coder` template, used as shipped: Flash on the Coder, Haiku on the Spec Owner, and the
+// spec appended to the Owner's instructions the way a user would add their requirements.
+const catalog = loadCatalog(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../catalog'));
+const fromTemplate = (label, spec) => {
+  const wf = templateWorkflow(catalog.templates.get('owner-and-coder'), catalog.agents, { type: 'agy' });
+  const [coder, owner] = wf.nodes;
+  Object.assign(coder, { type: 'agy', model: FLASH.model, effort: '' });
+  Object.assign(owner, { type: 'claude', model: HAIKU.model, effort: HAIKU.effort, instructions: `${owner.instructions}\n\n--- REQUIREMENTS ---\n${spec}` });
+  return { ...wf, name: `bench ${label}` };
+};
+
 export const ARMS = {
+  'flash-template-room': { hideSpec: true, workflow: fromTemplate },
   'flash-owner-room-h': { hideSpec: true, workflow: (label, spec) => ownerTeam(`bench ${label}`, 'room', OWNER_ROOM(spec), OWNER_CODER_ROOM, HAIKU) },
   'flash-owner-chain-h': { hideSpec: true, workflow: (label, spec) => ownerTeam(`bench ${label}`, 'chain', OWNER_CHAIN(spec), OWNER_CODER_CHAIN, HAIKU) },
   'blind-flash': { hideSpec: true, workflow: (label) => ({ name: `bench ${label}`, mode: 'chain', nodes: [node('solo', 'Solo', FLASH, BLIND_CODER, 100)], edges: [] }) },
