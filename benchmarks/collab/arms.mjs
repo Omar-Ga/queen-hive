@@ -30,7 +30,24 @@ const flashTeam = (name, mode, coderText) => {
   return { name, mode, nodes, edges: edges(nodes.map((n) => n.id)) };
 };
 
+// Spec-hiding arms: the coder never sees SPEC.md. The spec lives with the Owner (the smart agent),
+// as the requirements live with the Queen or the user in real use.
+const OWNER_ROOM = (spec) => `You own the specification for this job; the Coder cannot see it. It is reproduced below. Answer the Coder's questions precisely, quoting the rule text, and say plainly when the spec is silent. Do not write or edit code yourself.\n\n--- SPECIFICATION ---\n${spec}`;
+const OWNER_CHAIN = (spec) => `You own the specification for this job; the Coder who works after you cannot see it and receives only your handoff. Write the handoff the Coder needs to implement it correctly: every rule, edge case and error condition. Do not write or edit code yourself.\n\n--- SPECIFICATION ---\n${spec}`;
+const BLIND_CODER = 'You write the implementation in solution.js and get the visible examples passing. There is no written specification available to you: the examples show the expected behaviour.';
+const OWNER_CODER_ROOM = `You write the implementation in solution.js and get the visible examples passing. You do not have the specification: the Owner does. Before you start and whenever a rule is unclear, ask the Owner (for example: "list every rule, edge case and error condition I must implement"), then implement exactly what it says. When you think you are done, ask the Owner whether anything in your approach contradicts the spec, and finish.`;
+const OWNER_CODER_CHAIN = 'You write the implementation in solution.js from the Owner\'s handoff and get the visible examples passing. Re-read the handoff rule by rule and test your own edge cases before you finish.';
+const ownerTeam = (name, mode, ownerText, coderText) => {
+  const owner = node('owner', 'Owner', LUNA, ownerText, 100), coder = node('coder', 'Coder', FLASH, coderText, 400);
+  // a room starts with its first worker: the coder; a chain starts with the owner
+  const nodes = mode === 'room' ? [coder, { ...owner, position: { x: 400, y: 120 } }] : [owner, coder];
+  return { name, mode, nodes, edges: edges(nodes.map((n) => n.id)) };
+};
+
 export const ARMS = {
+  'blind-flash': { hideSpec: true, workflow: (label) => ({ name: `bench ${label}`, mode: 'chain', nodes: [node('solo', 'Solo', FLASH, BLIND_CODER, 100)], edges: [] }) },
+  'flash-owner-room': { hideSpec: true, workflow: (label, spec) => ownerTeam(`bench ${label}`, 'room', OWNER_ROOM(spec), OWNER_CODER_ROOM) },
+  'flash-owner-chain': { hideSpec: true, workflow: (label, spec) => ownerTeam(`bench ${label}`, 'chain', OWNER_CHAIN(spec), OWNER_CODER_CHAIN) },
   'flash-room-report': { workflow: (label) => { const w = flashTeam(`bench ${label}`, 'room', `${CODER} When the visible examples pass, ask the Reviewer to audit your code against the spec. It reports mismatches but does not edit; you decide which are real, fix them yourself, and ask again only if you changed something significant. Finish when it reports nothing left.`); w.nodes[1].instructions = REVIEWER_REPORT; return w; } },
   'flash-chain': { workflow: (label) => flashTeam(`bench ${label}`, 'chain', CODER) },
   'flash-room': { workflow: (label) => flashTeam(`bench ${label}`, 'room', `${CODER} When the visible examples pass, ask the Reviewer to audit your code against the spec, apply what it reports (decide yourself if it disagrees with the spec), and finish once it has nothing left to fix.`) },

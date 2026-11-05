@@ -42,6 +42,22 @@ Scores are the mean share of hidden cases passed.
 - Token placement works as intended when the cheap model codes: in `flash-room-report` 75-89% of all tokens are Flash's. But heavy-tier tokens only fall below the all-heavy baseline when the reviewer is cheap to run (sheet: 68k vs Luna solo 44k is still higher).
 - Reliability: Gemini returned 503 / "stream interrupted" errors that failed two otherwise-perfect jobs; Codex at high effort twice paused over 600 s and was stopped as stalled.
 
+## Hidden-spec test (coder never sees the spec; the Owner does)
+
+Solo workers solved every task when they had the full spec, so the team arms cannot beat them on quality. The case where a team can matter is when the cheap coder lacks knowledge the smart agent holds (as with requirements held by the Queen or the user). Arms: `blind-flash` (no spec, floor), `flash-owner-room` (Flash coder asks a Luna Owner that holds the spec), `flash-owner-chain` (Owner writes a handoff, then Flash codes). First clean run (isolated, see below), sql / sheet:
+
+| arm | sql | sheet | smart tok |
+|---|---|---|---|
+| blind-flash | 86%, 86% | 20%, 98% | 0 |
+| flash-owner-room | 100% (one valid run) | 89%, 98% | about 29k per job |
+| flash-owner-chain | one run 99.7% (job failed on an AGY output-limit error) | no valid run | about 7k per job |
+
+Five of the twelve jobs failed because Codex hit its usage limit mid-run, so this table is thin: the Owner in a room costs roughly 30k heavy tokens (versus 60-150k for a reviewer that reads and tests code), and the one complete sql run matched the oracle exactly, but the sample is too small to claim a quality gain. Blind Flash varies a lot (sheet 20% vs 98%) because the visible examples reveal part of the contract.
+
+## Isolation flaw found and fixed
+
+The first hidden-spec run was contaminated: a blind worker walked up from its job record, read the benchmark's `results.jsonl` and a sibling run's `solution.js`, and adapted it (176/176 with no spec). `audit-peeking.mjs` scans Antigravity transcripts for such reads. The runner now gives every run its own random temp root, keeps Queen's data dir apart, writes finished solutions out of reach and keeps results out of any worker-visible tree. Results produced before this fix (all of m1-m7 above) were not isolated: the audit flagged probable sibling reads in a few Flash runs (blind sql and sheet runs; some solo-Flash runs are ambiguous), so treat the Flash rows in the earlier tables as upper bounds. The audit covers Antigravity only; Claude Code and Codex runs were not audited.
+
 ## Limits of this evidence
 
 Two repetitions per cell; the tasks are solvable by a single weak model, so they cannot show a quality gain from review. Spec wording was tightened twice after early runs (sheet `""` vs empty, `IF` shape checks; cron whitespace), so the first sheet and cron runs are not comparable and are not in the table (sheet rows are from the final spec). The raw result files live in the session scratch space, not in the repo.
