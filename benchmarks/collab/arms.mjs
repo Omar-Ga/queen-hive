@@ -74,7 +74,19 @@ const lunaLowChecked = (label, spec) => {
   return wf;
 };
 
+// A third cheap coder and Owner pairing: Claude Haiku at low effort codes, Codex Luna (high) is the Owner.
+const HAIKU_LOW = { type: 'claude', model: 'haiku', effort: 'low' };
+const haikuLowTemplate = (label, spec) => {
+  const wf = fromTemplate(label, spec);
+  Object.assign(wf.nodes[0], HAIKU_LOW);
+  Object.assign(wf.nodes[1], { type: 'codex', model: LUNA.model, effort: LUNA.effort });
+  return wf;
+};
+
 export const ARMS = {
+  'haikulow-solo': { workflow: (label) => ({ name: `bench ${label}`, mode: 'chain', nodes: [node('solo', 'Solo', HAIKU_LOW, `${CODER} ${SELF_CHECK}`, 100)], edges: [] }) },
+  'haikulow-blind': { hideSpec: true, workflow: (label) => ({ name: `bench ${label}`, mode: 'chain', nodes: [node('solo', 'Solo', HAIKU_LOW, BLIND_CODER, 100)], edges: [] }) },
+  'haikulow-template-room': { hideSpec: true, workflow: haikuLowTemplate },
   'lunalow-checked-room': { hideSpec: true, workflow: lunaLowChecked },
   'lunalow-solo': { workflow: (label) => ({ name: `bench ${label}`, mode: 'chain', nodes: [node('solo', 'Solo', LUNA_LOW, `${CODER} ${SELF_CHECK}`, 100)], edges: [] }) },
   'lunalow-blind': { hideSpec: true, workflow: (label) => ({ name: `bench ${label}`, mode: 'chain', nodes: [node('solo', 'Solo', LUNA_LOW, BLIND_CODER, 100)], edges: [] }) },

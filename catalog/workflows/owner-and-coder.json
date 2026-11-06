@@ -8,7 +8,7 @@
   "workers": [
     {
       "id": "coder",
-      "agent": "coder"
+      "agent": "consulting-coder"
     },
     {
       "id": "owner",
