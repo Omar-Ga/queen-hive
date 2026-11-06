@@ -14,6 +14,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { here, scoreSolution } from './lib.mjs';
 import { ARMS, TIER_OF_MODEL } from './arms.mjs';
+import { runQueen } from './queen.mjs';
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : fallback; };
 const outDir = path.resolve(arg('out', ''));
@@ -56,7 +57,7 @@ async function startService() {
     let body; try { body = JSON.parse(text); } catch { body = text; }
     return { status: response.status, body };
   };
-  return { child, request, log: () => log };
+  return { child, request, log: () => log, url: base, dataDir };
 }
 
 const stubs = {
@@ -111,7 +112,22 @@ async function runOne(service, { taskId, armId, rep }) {
   const created = await service.request('/v1/workflows', { method: 'POST', body: JSON.stringify(arm.workflow(label, specText)) });
   if (created.status !== 201) throw new Error(`workflow ${label}: ${JSON.stringify(created.body)}`);
   const started = Date.now();
-  const submitted = await service.request('/v1/gui/jobs', { method: 'POST', body: JSON.stringify({ work_order: workOrder(taskId, arm.hideSpec), project_root: project, workflow_id: created.body.workflow.id }) });
+  let queenRun = null, jobIdFromQueen = null, queenClosed = null;
+  if (arm.queen) {
+    // The Queen submits and drives the job herself; the harness only starts her and, if she leaves the job open, closes it.
+    const { fn } = await import(path.join(here, 'tasks', taskId, 'cases.mjs'));
+    const ctx = { project, orderFile: path.join(runDir, 'queen', 'order.md'), fn, spec: specText, workflowName: created.body.workflow.name,
+      workers: created.body.workflow.nodes.map((n) => `${n.id} (${n.name})`).join(', ') };
+    queenRun = await runQueen({ ctx, scenario: arm.queen, cwd: project, timeoutMs,
+      env: { ...process.env, QUEEN_URL: service.url, QUEEN_DATA_DIR: service.dataDir, PATH: `${path.join(service.dataDir, 'bin')}${path.delimiter}${process.env.PATH}` } });
+    const listed = (await service.request('/v1/jobs?limit=500')).body.jobs || [];
+    jobIdFromQueen = listed.find((j) => String(j.project_root || '').endsWith(`${path.basename(runDir)}/project`))?.job_id || null;
+    if (!jobIdFromQueen) throw new Error(`queen ${label} never submitted a job (${queenRun.error || 'no error'})`);
+    const open = (await service.request(`/v1/jobs/${jobIdFromQueen}`)).body;
+    queenClosed = !['queued', 'running'].includes(open.status) || !open.awaiting_queen;
+    if (!queenClosed) await service.request(`/v1/jobs/${jobIdFromQueen}/led/close`, { method: 'POST', body: '{}' });
+  }
+  const submitted = arm.queen ? { status: 202, body: { job_id: jobIdFromQueen } } : await service.request('/v1/gui/jobs', { method: 'POST', body: JSON.stringify({ work_order: workOrder(taskId, arm.hideSpec), project_root: project, workflow_id: created.body.workflow.id }) });
   if (submitted.status !== 202) throw new Error(`submit ${label}: ${JSON.stringify(submitted.body)}`);
   const jobId = submitted.body.job_id;
   let job;
@@ -128,12 +144,15 @@ async function runOne(service, { taskId, armId, rep }) {
     const w = byWorker[e.node_id] ||= { input: 0, cached: 0, output: 0, turns: 0 };
     for (const k of Object.keys(w)) w[k] += e.usage?.[k] || 0;
   }
-  const usage = job.usage || { input: 0, cached: 0, output: 0, turns: 0 };
+  const jobUsage = job.usage || { input: 0, cached: 0, output: 0, turns: 0 };
+  if (queenRun) byWorker.queen = { ...queenRun.usage };
+  const usage = queenRun ? Object.fromEntries(Object.keys(jobUsage).map((k) => [k, jobUsage[k] + (queenRun.usage[k] || 0)])) : jobUsage;
   const tiers = { smart: 0, cheap: 0 };
   const typeOf = Object.fromEntries((arm.workflow(label, specText).nodes || []).map((n) => [n.id, n.type]));
   for (const [id, u] of Object.entries(byWorker)) tiers[TIER_OF_MODEL[typeOf[id]] || 'smart'] += Math.max(0, u.input - u.cached) + u.output;
   const record = { label, task: taskId, arm: armId, rep, job_id: jobId, status: job.status, error: job.error || null, seconds,
     passed: score.passed, total: score.total, score: score.passed / score.total, perfect: score.passed === score.total,
+    ...(queenRun ? { queen: { tool_calls: queenRun.toolCalls, peeks: queenRun.peeks.slice(0, 5), closed_by_queen: queenClosed, error: queenRun.error } } : {}),
     usage, work_tokens: usage.input - usage.cached + usage.output, by_worker: byWorker, tiers, executions: (job.executions || []).length, failures: score.failures };
   // keep the solution for inspection, but not where a running worker could find a spec, examples or a score
   await mkdir(path.join(outDir, 'solutions'), { recursive: true });

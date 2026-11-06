@@ -114,3 +114,23 @@ The first hidden-spec run was contaminated: a blind worker walked up from its jo
 ## Limits of this evidence
 
 Two repetitions per cell; the tasks are solvable by a single weak model, so they cannot show a quality gain from review. Spec wording was tightened twice after early runs (sheet `""` vs empty, `IF` shape checks; cron whitespace), so the first sheet and cron runs are not comparable and are not in the table (sheet rows are from the final spec). The raw result files live in the session scratch space, not in the repo.
+
+## Queen-led jobs (`led`, `led-direct`)
+
+The Queen is an automated Claude Haiku (medium) that holds the spec, writes the work order, submits, waits for the coder's report, follows up with `queenctl reply`, and closes the job. It may only use `queenctl` (never reads the project). Coder: Gemini Flash medium. Reviewer (hub/direct arms): Luna high.
+
+- `queen-base`: Queen -> coder, no follow-up, close.
+- `queen-hub`: Queen questions the coder, briefs the reviewer, relays findings to the coder (reviewer never talks to the coder).
+- `queen-direct`: Queen briefs the reviewer, which sends findings straight to the coder.
+
+One run per task and arm (the planned 3 reps were cut for time), pricing, sql, sheet and regex:
+
+| arm | avg score | perfect | smart tokens (Queen + reviewer) |
+|---|---|---|---|
+| queen-base | 98.5% | 2/3 on sql/sheet/regex | ~17k |
+| queen-hub | 98.9% | 1/3 | ~51k |
+| queen-direct | 99.6% | 2/3 | ~95k |
+
+Pricing: all three 160/160. All 12 runs: the Queen made zero code peeks and closed every job itself. The one "failed" run (sql queen-base, 305/305) hit an AGY output-token-limit error after delivering the work.
+
+Reading: the Queen-led flow works end to end with real CLIs and keeps the Queen's own spend small (~4-30k tokens), reaching Owner-room quality (98.5-99.6%) without her reading code. Follow-up and review add at most ~1 point (sheet: 95.5% -> 98-99%) at 3-5x the heavy tokens; the sample is one run per cell, so differences under ~2 points are noise. Hub vs direct routing is a preference, not a quality difference here; hub is cheaper in heavy tokens, direct used more coder turns.

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 const rows = (await readFile(process.argv[2], 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
 const baseline = process.argv[3] || 'solo-luna';
 // Tier of a worker's spend: the cheap tier is Gemini Flash (prober, flash-* coders, solo-flash); the rest stands in for the expensive models.
-const cheap = (arm, worker) => worker === 'prober' || ((arm.includes('flash') || arm.startsWith('lunalow') || arm.startsWith('haikulow')) && ['coder', 'solo'].includes(worker));
+const cheap = (arm, worker) => worker === 'prober' || ((arm.includes('flash') || arm.startsWith('lunalow') || arm.startsWith('haikulow') || arm.startsWith('queen-')) && ['coder', 'solo'].includes(worker));
 const work = (u) => Math.max(0, u.input - u.cached) + u.output;
 for (const r of rows) { r.smart = 0; r.cheap = 0; for (const [w, u] of Object.entries(r.by_worker)) r[cheap(r.arm, w) ? 'cheap' : 'smart'] += work(u); }
 const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);

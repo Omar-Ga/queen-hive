@@ -83,7 +83,20 @@ const haikuLowTemplate = (label, spec) => {
   return wf;
 };
 
+// Queen-led arms: the benchmark's Queen (queen.mjs, Claude Haiku) holds the spec, writes the work order, submits,
+// and talks to the workers with queenctl wait / reply / close. The coder is the cheap model; the reviewer (Luna)
+// is the mid-range one and only reports.
+const QUEEN_CODER = 'You write the implementation in solution.js and get the visible examples passing.';
+const QUEEN_REVIEWER = 'You review the implementation against the requirements the Queen gives you. Read and run the code, try the cases that matter, and report concrete mismatches only: the input, what the requirement says and what the code does. Do not edit solution.js. If you find none, say so in one line. Keep reports under 300 words.';
+const queenFlow = (name, mode, reviewer) => {
+  const nodes = reviewer ? [node('coder', 'Coder', FLASH, QUEEN_CODER, 100), node('reviewer', 'Reviewer', LUNA, QUEEN_REVIEWER, 400)] : [node('coder', 'Coder', FLASH, QUEEN_CODER, 100)];
+  return { name, mode, nodes, edges: edges(nodes.map((n) => n.id)) };
+};
+
 export const ARMS = {
+  'queen-base': { hideSpec: true, queen: 'base', workflow: (label) => queenFlow(`bench ${label}`, 'led', false) },
+  'queen-hub': { hideSpec: true, queen: 'hub', workflow: (label) => queenFlow(`bench ${label}`, 'led', true) },
+  'queen-direct': { hideSpec: true, queen: 'direct', workflow: (label) => queenFlow(`bench ${label}`, 'led-direct', true) },
   'haikulow-solo': { workflow: (label) => ({ name: `bench ${label}`, mode: 'chain', nodes: [node('solo', 'Solo', HAIKU_LOW, `${CODER} ${SELF_CHECK}`, 100)], edges: [] }) },
   'haikulow-blind': { hideSpec: true, workflow: (label) => ({ name: `bench ${label}`, mode: 'chain', nodes: [node('solo', 'Solo', HAIKU_LOW, BLIND_CODER, 100)], edges: [] }) },
   'haikulow-template-room': { hideSpec: true, workflow: haikuLowTemplate },
