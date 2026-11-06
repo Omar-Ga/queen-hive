@@ -40,6 +40,7 @@ const RepairLoopEdge = ({ id, sourceX, sourceY, targetX, targetY, data }: EdgePr
 };
 const edgeTypes = { repairLoop: RepairLoopEdge };
 const persistentEdges = (edges: Edge[]): WorkflowEdge[] => edges.map(toDraftEdge);
+const savedMode = (mode: unknown): WorkflowMode => (mode === 'room' || mode === 'talkback' ? mode : 'chain');
 
 
 interface WorkflowCanvasProps {
@@ -633,8 +634,8 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     setSelectedLoopId(null);
     setPromptPreview(null);
     setWorkflowName(saved.name || 'Workflow');
-    setMode(saved.mode === 'room' ? 'room' : 'chain');
-    setBaselineMode(saved.mode === 'room' ? 'room' : 'chain');
+    setMode(savedMode(saved.mode));
+    setBaselineMode(savedMode(saved.mode));
     setBeforeRun(saved.before_run || null);
     setAfterRun(Array.isArray((saved as WorkflowDef).after_run) ? ((saved as WorkflowDef).after_run as AfterRunWorkerConfig[]).map((w) => ({
       id: w.id,
@@ -706,7 +707,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     if (!workflow) return;
     if (loadedWorkflowIdRef.current === workflow.id) {
       const draft = draftRef.current;
-      if (!isWorkflowDirty(workflow, draft.name, draft.nodes, draft.edges, draft.afterRun, draft.beforeRun) && draft.mode === (workflow.mode === 'room' ? 'room' : 'chain')) {
+      if (!isWorkflowDirty(workflow, draft.name, draft.nodes, draft.edges, draft.afterRun, draft.beforeRun) && draft.mode === savedMode(workflow.mode)) {
         setBaselineMode(draft.mode);
         const key = draftSignature(draft.name, draft.nodes, draft.edges, draft.afterRun, draft.beforeRun);
         setBaselineKey((current) => (current === key ? current : key));
@@ -1214,6 +1215,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
           <div className="mode-toggle" role="radiogroup" aria-label="How the workers run">
             <button type="button" role="radio" aria-checked={mode === 'chain'} className={mode === 'chain' ? 'active' : ''} title="Workers run in order and pass handoffs" onClick={() => setMode('chain')}>Chain</button>
             <button type="button" role="radio" aria-checked={mode === 'room'} className={mode === 'room' ? 'active' : ''} title="Workers talk to each other: the first worker starts, any worker can ask or tell the others, and the job ends when one completes it" onClick={() => setMode('room')}>Team room</button>
+            <button type="button" role="radio" aria-checked={mode === 'talkback'} className={mode === 'talkback' ? 'active' : ''} title="Workers run in order with the repair loop, pass their final messages down the chain, and can ask or tell each other while they work" onClick={() => setMode('talkback')}>Chain + talk-back</button>
           </div>
           <button type="button" className="btn-secondary" onClick={() => setLibrary('agents')}><FiPlus /> Add worker</button>
           <button type="button" className="btn-secondary" aria-expanded={!preferences.workers.collapsed} aria-controls="panel-workers" onClick={() => updatePanel('workers', { collapsed: !preferences.workers.collapsed })}><FiSidebar /> Workers</button>

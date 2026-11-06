@@ -41,7 +41,7 @@ function usage() {
     '  queenctl workflow set <workflow> <worker> [key=value]... [--agent <agent>] [--instructions-file <f>] [--handoff-file <f>] [--ending-file <f>]\n' +
     '  queenctl workflow loop <workflow> [--from <evaluator> --to <worker>] [--max-passes <n>] [--criteria <text> | --criteria-file <f>] [--checks <f>] | --remove\n' +
     '  queenctl workflow rename <workflow> <name> | default <workflow> | delete <workflow>\n' +
-    '  queenctl workflow mode <workflow> chain|room   (room: workers talk to each other instead of handing off)\n' +
+    '  queenctl workflow mode <workflow> chain|room|talkback   (room: workers talk instead of handing off; talkback: a chain whose workers pass messages and can talk)\n' +
     '  queenctl room trust-codex                      (let Codex teammates get notes while they work)\n' +
     '  queenctl room tell <job-id> <teammate> "<message>"   (a note to a teammate in a running room, from queen)\n' +
     '  queenctl adapters\n' +
@@ -65,6 +65,7 @@ function usage() {
     '  queenctl handoff -f <file> [--job <id>] [--node <id>] [--execution <id>] [--submission-id <id>]\n' +
     '  queenctl loop complete "<evidence>" [--job <id>] [--node <id>] [--execution <id>] [--submission-id <id>]\n' +
     '  queenctl loop complete -f <file> [scope flags]\n' +
+    '  queenctl loop repair "<feedback>" | -f <file> [scope flags]\n' +
     '  queenctl before-run continue|stop <report> [scope flags]\n' +
     '  queenctl before-run continue|stop -f <file> [scope flags]\n' +
     '  queenctl workflow add <workflow> --before-run [--id <id>] [--name <name>] [--model <adapter>:<model>[@<level>]] --instructions-file <file>\n'
@@ -407,13 +408,15 @@ try {
     } else {
       process.stdout.write(`${JSON.stringify(data)}\n`);
     }
-  } else if (command === 'handoff' || command === 'complete' || (command === 'loop' && args[0] === 'complete') || command === 'before-run') {
+  } else if (command === 'handoff' || command === 'complete' || (command === 'loop' && ['complete', 'repair'].includes(args[0])) || command === 'before-run') {
     const beforeRun = command === 'before-run';
     if (beforeRun && !['continue', 'stop'].includes(args[0])) usage();
-    const complete = command === 'loop';
+    const complete = command === 'loop' && args[0] === 'complete';
+    // `loop repair` is the evaluator's explicit "send it back": a handoff from the evaluator.
+    const repair = command === 'loop' && args[0] === 'repair';
     const finish = command === 'complete';
     let blocked = false;
-    const controlArgs = complete || beforeRun ? args.slice(1) : args;
+    const controlArgs = complete || repair || beforeRun ? args.slice(1) : args;
     let text = '';
     let jobId = process.env.QUEEN_JOB_ID;
     let nodeId = process.env.QUEEN_NODE_ID;
@@ -463,7 +466,7 @@ try {
     if (text.length > 20_000) {
       throw new Error('Control text exceeds the 20,000 character limit.');
     }
-    if ((complete || finish || beforeRun) && !executionId) throw new Error('Completion requires QUEEN_EXECUTION_ID or --execution <id>.');
+    if ((complete || repair || finish || beforeRun) && !executionId) throw new Error('Completion requires QUEEN_EXECUTION_ID or --execution <id>.');
 
     const body = { submission_id: submissionId, ...(executionId ? { execution_id: executionId } : {}),
       [beforeRun ? 'report' : complete ? 'evidence' : finish ? 'result' : 'handoff']: text.trim(),
