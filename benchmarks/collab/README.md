@@ -61,6 +61,26 @@ What this says:
 
 The shipped `owner-and-coder` catalog template, used exactly as a user would get it (`queenctl workflow create --from owner-and-coder`, Flash on the Coder, Haiku on the Spec Owner, the requirements appended to the Owner's instructions), 3 tasks x 3 runs, all isolated, all 9 jobs succeeded: sql 99.7%, sheet 96.6%, regex 99.5%, mean **98.6%** (worst run 93%) at **43k heavy tokens per job** (sql 48k, sheet 53k, regex 29k), 9% of all tokens heavy. Same quality as the hand-written Owner prompt above (99.1% at 38k) and 3.5x fewer heavy tokens than Haiku alone (151k). The Owner wording written after the regex failure (list every constraint, including forbidden approaches) did not regress anything: the regex runs scored 305, 305 and 300 of 305.
 
+Two more tasks (pricing rules and cron next-run; these are the easier ones, kept to widen the coverage), the shipped template with the Flash coder and Haiku Owner, 3 runs each, isolated and audited:
+
+| task | blind Flash (floor) | room (shipped template) | Haiku alone with the spec | room heavy tokens / Haiku alone |
+|---|---|---|---|---|
+| pricing | 77.5% (worst 33%) | **100%** | 100% | 18k / 51k |
+| cron | 92.1% (worst 76%) | **100%** | 100% | 19k / 70k |
+
+On these easier tasks the room again matches the heavy model alone, at 2.8-3.6x fewer heavy tokens. Together with the sql, sheet and regex results the template has now been measured on five tasks (one blind Flash job stalled on a Gemini timeout and is infrastructure noise).
+
+Third cheap coder, Claude Haiku at **low** effort with a Codex Luna (high) Owner, and a flaw this exposed. With the plain `coder` agent in the template the room scored only **58.0%** (alone with the spec: 99.5%, alone blind: 45.4%): in 5 of 9 runs the cheap coder never asked the Owner anything (1 turn), so it coded blind. The template now uses a `consulting-coder` agent that asks the Spec Owner for the complete requirements before writing anything and re-reads them against its code before finishing. Variants measured (3 tasks x 3 runs each, Haiku-low + Luna Owner / Flash + Haiku Owner):
+
+| coder agent in the template | Haiku-low coder: score (worst) / heavy tokens | Flash coder: score (worst) / heavy tokens |
+|---|---|---|
+| plain `coder` | 58.0% (0%) / 19k | 98.6% (93%) / 43k |
+| consulting, mandatory Owner check at the end | 95.1% (89%) / 114k | 97.6% (84%) / 94k |
+| **consulting, check only when unsure (shipped)** | **92.6% (63%) / 35k** | **98.3% (90%) / 31k** |
+| reference: coder alone with the spec | 99.5% / 0 | 99.0% (Flash, earlier) / 0 |
+
+The mandatory end-of-job check doubles the Owner's tokens without raising the strong coder's score, so the shipped agent asks for the full requirements first and consults again only when unsure. Failure mode to remember: the room only helps if the coder consults.
+
 A different cheap coder, Codex `gpt-6-luna` at **low** effort instead of Gemini Flash (3 tasks x 3 runs, 27 jobs, all succeeded; same Haiku Spec Owner):
 
 | arm | sql | sheet | regex | mean | worst run | heavy tokens / job | coder tokens / job |
