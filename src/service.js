@@ -23,14 +23,15 @@ import {
 import { createSseSink } from './sse-client.js';
 import { killProcessGroup, killProcessTree, processGroupAlive } from './proc.js';
 import { buildBeforeRunPrompt, buildWorkerPrompt, executionPaths, prepareExecutionContext, publishExecutionOutputs } from './context.js';
+import { LED_HOLD_TIMEOUT_MS, LED_NUDGE, buildLedBrief, buildReplyPrompt, isLedMode } from './led.js';
 import { ROOM_MAX_DEPTH, ROOM_MESSAGE_LIMIT, ROOM_NUDGE, agyHooksFile, buildAskPrompt, buildRoomBrief, createRoomState, formatNotes, hookOutput, liveHookCommand, roleSummary } from './room.js';
 import { EVALUATOR_NUDGE, STEP_NUDGE, STEP_RETRY_NOTE, buildStepPrompt, buildTalkbackBrief, clipStepMessage } from './talkback.js';
 
 // chain: workers run in order and pass handoffs; room: workers talk to each other (src/room.js);
 // talkback: a chain whose workers pass final messages and can talk to each other (src/talkback.js).
-const WORKFLOW_MODES = ['chain', 'room', 'talkback'];
+const WORKFLOW_MODES = ['chain', 'room', 'talkback', 'led', 'led-direct'];
 // Modes whose workers use the team-room broker (queenctl ask / tell / read).
-const isTalkMode = (mode) => mode === 'room' || mode === 'talkback';
+const isTalkMode = (mode) => mode === 'room' || mode === 'talkback' || isLedMode(mode);
 import { folderSize, removeWorkspace, workspaceExists, workspacePath } from './workspace.js';
 import { agentSummary, agentWorker, byOrder, loadCatalog, templateSummary, templateWorkflow } from './catalog.js';
 import { personalityListing, setActivePersonality } from './personality.js';
@@ -343,7 +344,7 @@ function jobRuntime(row) {
  const skipped=parseJson(row.before_run_skip_json);
  const before=skipped ? {id:skipped.id,name:skipped.name,status:'skipped',skipped_at_submission:true,reason:'Skipped at submission (--skip-before-run).'} : beforeSnapshot ? {...(beforeRun || {id:beforeSnapshot.id,name:beforeSnapshot.name,status:['queued','running'].includes(row.status) ? 'pending' : 'skipped'}),
    staged_decision:staged?.decision || null,staged_report:beforeRun?.decision ? null : staged?.report || null} : null;
- return {before_run:before,usage:sumUsage(executions),executions:executions.map(executionSummary), active_execution_id:row.active_execution_id || null, loop:parseJson(row.loop_state_json), workflow_version:row.workflow_version || null,
+ return {before_run:before,usage:sumUsage(executions),...ledView(row.job_id),executions:executions.map(executionSummary), active_execution_id:row.active_execution_id || null, loop:parseJson(row.loop_state_json), workflow_version:row.workflow_version || null,
  job_dir:path.join(dataDir,'jobs',row.job_id),...(isTalkMode(row.mode) ? {} : {workspace_path:workspacePath(row.project_root || canonicalProjectRoot,row.job_id)}),...(row.from_job_id ? {from_job_id:row.from_job_id} : {}),...(row.pruned_at ? {pruned_at:row.pruned_at} : {})};
 }
 const MAX_TRANSCRIPT_EVENTS = 500;
@@ -2221,7 +2222,7 @@ function validateLinearChain(workflow, options = {}) {
  if (workflow?.mode !== undefined && !WORKFLOW_MODES.includes(workflow.mode)) return {valid:false,error:`Workflow mode must be one of: ${WORKFLOW_MODES.join(', ')}.`};
  if (!workflow || !Array.isArray(workflow.edges)) return validateForwardChain(workflow, options);
  const loops=workflow.edges.filter(e => e?.kind === 'loop');
- if (workflow.mode === 'room' && loops.length) return {valid:false,error:'A team-room workflow has no repair loop: teammates ask each other for fixes directly. Remove the loop connection or use chain mode.'};
+ if ((workflow.mode === 'room' || isLedMode(workflow.mode)) && loops.length) return {valid:false,error:'A team-room or Queen-led workflow has no repair loop: teammates ask each other for fixes directly. Remove the loop connection or use chain mode.'};
  if (loops.length > 1) return {valid:false,error:'Only one repair loop is allowed.'};
  if (workflow.edges.some(e => e?.kind !== undefined && e.kind !== 'loop')) return {valid:false,error:'Unknown connection kind.'};
  const result=validateForwardChain({...workflow,edges:workflow.edges.filter(e => e?.kind !== 'loop')}, options);
@@ -3890,6 +3891,7 @@ function acceptWorkerControl(jobId,nodeId,body,kind) {
  if(!body || typeof body !== 'object' || Array.isArray(body)) return {status:400,error:'Control must be a JSON object.'};
  const row=jobSelect.get(jobId);
  if(!row) return {status:404,error:'Job not found.'};
+ if(isLedMode(row.mode) && !(kind === 'finish' && body.status === 'blocked')) return {status:409,error:'In a Queen-led job the Queen decides when the work is done: end your turn with your report to her (complete --blocked is only for work that cannot be done).'};
  if(row.mode === 'room' && kind !== 'finish') return {status:409,error:'This job is a team room: talk to teammates with queenctl ask / tell, and finish the job with queenctl complete.'};
  let executionId=body.execution_id;
  const legacy=kind === 'handoff' && !executionId && !row.loop_snapshot_json;
@@ -4145,15 +4147,17 @@ function roomAsk(jobId, { from, to, text, execution_id: askerExecution }) {
   if (!row || !isTalkMode(row.mode)) return { status: 409, error: 'This job is not a team room or a chain with talk-back.' };
   if (row.status !== 'running' || !state) return { status: 409, error: 'The job is not running.' };
   const roster = roomRoster(row); const target = roster.find((w) => w.id === to);
-  if (!roster.some((w) => w.id === from)) return { status: 400, error: `Unknown sender '${from}'.` };
+  const fromQueen = from === 'queen';
+  if (!fromQueen && !roster.some((w) => w.id === from)) return { status: 400, error: `Unknown sender '${from}'.` };
+  if (!fromQueen && row.mode === 'led') return { status: 409, error: 'In this job the Queen relays between workers: you cannot ask a teammate. Put what you need in your final message and she will pass it on.' };
   if (!target) return { status: 404, error: `No teammate '${to}'. Teammates: ${roster.map((w) => w.id).join(', ')}.` };
   if (to === from) return { status: 400, error: 'You cannot ask yourself.' };
   if (typeof text !== 'string' || !text.trim() || text.length > ROOM_MESSAGE_LIMIT) return { status: 400, error: `Message must be nonempty text (max ${ROOM_MESSAGE_LIMIT} characters).` };
   const key = `${from}|${to}|${text.trim()}`;
-  const cached = state.answered.get(key);
+  const cached = fromQueen ? null : state.answered.get(key);
   if (cached && Date.now() - cached.at < ROOM_CACHE_MS) return { status: 200, ask_id: cached.ask_id, cached: true };
   for (const [askId, ask] of state.asks) if (ask.key === key && ask.status === 'pending') return { status: 200, ask_id: askId, joined: true };
-  if (ROOM_TOKEN_BUDGET) {
+  if (ROOM_TOKEN_BUDGET && !fromQueen) {
     const { work } = roomSpend(jobId);
     if (work >= ROOM_TOKEN_BUDGET) return { status: 409, error: `Your teammates' token budget is used up (${work} of ${ROOM_TOKEN_BUDGET}). Do not ask more questions: finish with what you have (queenctl complete, or --blocked if it is not good enough).` };
     if (work >= ROOM_TOKEN_BUDGET * 0.75 && !state.budgetWarned) {
@@ -4174,16 +4178,21 @@ function roomAsk(jobId, { from, to, text, execution_id: askerExecution }) {
   ask.promise = (async () => {
     const firstTurn = !executionsFor(jobId).some((e) => e.node_id === to && e.session_id);
     const workOrderPath = path.join(dataDir, 'jobs', jobId, 'snapshot', 'work-order.md');
-    const brief = !firstTurn ? '' : row.mode === 'talkback'
+    const brief = !firstTurn ? '' : isLedMode(row.mode)
+      ? buildLedBrief({ worker: target, roster, workOrder: row.work_order, workOrderPath, jobId, direct: row.mode === 'led-direct', starter: false })
+      : row.mode === 'talkback'
       ? buildTalkbackBrief({ worker: target, roster, workOrder: row.work_order, workOrderPath, jobId, loop: parseJson(row.loop_snapshot_json) })
       : buildRoomBrief({ worker: target, roster, workOrder: row.work_order, workOrderPath, jobId, starter: false, flow: roster.map((w) => w.id).join(' → ') });
-    const turn = await runRoomTurn(jobId, row, target, buildAskPrompt({ from, text: ask.text, notes: drainRoomInbox(jobId, to), brief }), { depth, limitMs: ROOM_ASK_LIMIT_MS });
+    if (state.led) state.led.touched = Date.now();
+    const prompt = fromQueen ? buildReplyPrompt({ text: ask.text, notes: drainRoomInbox(jobId, to), brief }) : buildAskPrompt({ from, text: ask.text, notes: drainRoomInbox(jobId, to), brief });
+    const turn = await runRoomTurn(jobId, row, target, prompt, { depth, limitMs: ROOM_ASK_LIMIT_MS });
+    if (state.led) { state.led.touched = Date.now(); if (fromQueen && turn.ok) state.led.held = { worker: to, report: turn.text, at: new Date().toISOString() }; }
     state.busy.delete(to);
     if (!turn.ok) { ask.status = 'failed'; ask.error = `${to} could not answer: ${turn.error}`; return; }
     ask.status = 'answered'; ask.answer = turn.text;
-    state.answered.set(key, { at: Date.now(), ask_id: askId });
+    if (!fromQueen) state.answered.set(key, { at: Date.now(), ask_id: askId });
     // An answer that arrives after the asker's turn ended reaches it as a note.
-    const askerStillWaiting = !askerExecution || state.stack.includes(askerExecution);
+    const askerStillWaiting = fromQueen || !askerExecution || state.stack.includes(askerExecution);
     addRoomMessage(jobId, { kind: 'answer', from: to, to: from, text: turn.text, askId, executionId: turn.executionId, delivered: askerStillWaiting });
   })();
   return { status: 200, ask_id: askId };
@@ -4265,6 +4274,67 @@ async function runRoom(jobId, row, chain, nodeRuns, beforeInput) {
       prompt = ROOM_NUDGE;
     }
     return fail(`The room used its ${ROOM_MAX_STARTER_TURNS} turns for ${starter.name} without completing the job.`, 'room_turn_limit');
+  } finally {
+    roomStates.delete(jobId);
+  }
+}
+
+// ---- Queen-led (modes 'led' / 'led-direct'): see src/led.js for the model. ----------
+function ledView(jobId) {
+  const held = roomStates.get(jobId)?.led?.held;
+  return held ? { awaiting_queen: { worker: held.worker, report: held.report, since: held.at } } : {};
+}
+const LED_HOLD_MS = (() => { const v = Number(process.env.QUEEN_LED_HOLD_TIMEOUT_MS ?? LED_HOLD_TIMEOUT_MS); return Number.isFinite(v) && v > 0 ? v : LED_HOLD_TIMEOUT_MS; })();
+// Closing is the Queen's decision: `queenctl close` (service token only).
+function ledClose(jobId, { result, blocked } = {}) {
+  const row = jobSelect.get(jobId); const state = roomStates.get(jobId);
+  if (!row || !isLedMode(row.mode)) return { status: 409, error: 'This job is not Queen-led.' };
+  if (row.status !== 'running' || !state?.led) return { status: 409, error: 'The job is not running.' };
+  if (state.stack.length) return { status: 409, error: 'A worker is still answering; wait for its reply before closing.' };
+  if (!state.led.held) return { status: 409, error: 'The first worker has not reported yet.' };
+  if (result !== undefined && (typeof result !== 'string' || result.length > ROOM_MESSAGE_LIMIT)) return { status: 400, error: 'result must be text.' };
+  state.led.closed = { result: (typeof result === 'string' && result.trim()) ? result.trim() : state.led.held.report, blocked: Boolean(blocked) };
+  return { status: 200, closing: true };
+}
+async function runLed(jobId, row, chain, nodeRuns, beforeInput) {
+  const state = createRoomState(); state.led = { held: null, closed: null, touched: Date.now() };
+  roomStates.set(jobId, state);
+  try {
+    const roster = roomRoster(row); const starter = roster[0];
+    const jobDir = path.join(dataDir, 'jobs', jobId);
+    await writeAgyRoomHook(jobDir);
+    const fail = (error, errorCategory) => { stopJobFromNode(jobId, chain[0], nodeRuns, 0, { error, errorCategory }); return null; };
+    let prompt = buildLedBrief({ worker: starter, roster, workOrder: row.work_order, workOrderPath: path.join(jobDir, 'snapshot', 'work-order.md'), jobId, direct: row.mode === 'led-direct', starter: true });
+    if (beforeInput?.handoff) prompt += `\n\n## Before-run report\n\n${beforeInput.handoff}`;
+    nodeRuns[0] = { ...nodeRuns[0], status: 'running', started_at: nodeRuns[0].started_at || new Date().toISOString() };
+    updateJob(jobId, { node_runs_json: JSON.stringify(nodeRuns) });
+    let turn = await runRoomTurn(jobId, row, starter, prompt, { depth: 0, limitMs: 0 });
+    if (jobSelect.get(jobId)?.status !== 'running') return null;
+    const blocked = roomCompletion(jobId);
+    if (blocked?.status === 'blocked') { nodeRuns[0].result = blocked.result; return fail(scrubOpaqueTokens(`${starter.name} reported that it could not complete the work: ${blocked.result}`), 'worker_blocked'); }
+    if (!turn.ok && /without a final message/.test(turn.error || '')) turn = await runRoomTurn(jobId, row, starter, LED_NUDGE, { depth: 0, limitMs: 0 });
+    if (jobSelect.get(jobId)?.status !== 'running') return null;
+    if (!turn.ok) return fail(`${starter.name}: ${turn.error}`, turn.category);
+    // The report goes to the Queen and the job stays open for her replies until she closes it.
+    state.led.held = { worker: starter.id, report: turn.text, at: new Date().toISOString() };
+    state.led.touched = Date.now();
+    updateJob(jobId, { activity: 'Waiting for the Queen' });
+    appendJobEvent(jobId, 'led.reported', { nodeId: starter.id, payload: { chars: turn.text.length } });
+    while (!state.led.closed) {
+      if (jobSelect.get(jobId)?.status !== 'running') return null;
+      if (!state.stack.length && Date.now() - state.led.touched > LED_HOLD_MS) { state.led.closed = { result: state.led.held.report, blocked: false, timedOut: true }; appendJobEvent(jobId, 'led.timeout', {}); break; }
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    const closed = state.led.closed;
+    if (closed.blocked) return fail(scrubOpaqueTokens(`The Queen closed the job as not done: ${closed.result}`), 'worker_blocked');
+    const spoke = new Set(executionsFor(jobId).filter((e) => e.placement === 'room').map((e) => e.node_id));
+    for (const n of nodeRuns) {
+      const last = executionsFor(jobId).filter((e) => e.node_id === n.id && e.placement === 'room').at(-1);
+      Object.assign(n, spoke.has(n.id) ? { status: 'succeeded', result: last?.result || null, execution_id: last?.execution_id, session_id: last?.session_id } : { status: 'skipped' });
+      if (spoke.has(n.id)) finishNodeTiming(n);
+    }
+    appendTranscriptEvent(jobId, starter.id, { kind: 'result', role: 'assistant', content: closed.result, milestone: true });
+    return { nodeRuns, result: closed.result };
   } finally {
     roomStates.delete(jobId);
   }
@@ -4449,7 +4519,7 @@ async function runJobOwned(jobId, claimedRoot) {
   if(loopState) updateJob(jobId,{loop_state_json:JSON.stringify({...loopState,status:'running'})});
 
   if (isTalkMode(row.mode)) {
-    const outcome = await (row.mode === 'room' ? runRoom : runTalkback)(jobId, row, chain, nodeRuns, beforeInput);
+    const outcome = await (row.mode === 'room' ? runRoom : isLedMode(row.mode) ? runLed : runTalkback)(jobId, row, chain, nodeRuns, beforeInput);
     if (!outcome || jobSelect.get(jobId)?.status !== 'running') return;
     nodeRuns = outcome.nodeRuns; roomResult = outcome.result;
     updateJob(jobId, { node_runs_json: JSON.stringify(nodeRuns), active_execution_id: null });
@@ -5073,6 +5143,7 @@ async function apiOwned(req, res) {
    if(isTalkMode(body.workflow.mode)) {
     // Talk modes: the brief plus, for talk-back, the first-pass step instructions.
     const roster=ordered.map(w=>({...w,summary:roleSummary(w)})),self=roster[workerIndex],workOrder='[unchanged original work order]';
+    if(isLedMode(body.workflow.mode)) return send(res,200,{prompt:buildLedBrief({worker:self,roster,workOrder,direct:body.workflow.mode === 'led-direct',starter:workerIndex === 0})});
     if(body.workflow.mode === 'room') return send(res,200,{prompt:buildRoomBrief({worker:self,roster,workOrder,starter:workerIndex === 0,flow:roster.map(w=>w.id).join(' → ')})});
     const loop=edge ? {...edge,max_passes:edge.max_passes ?? 3} : null;
     return send(res,200,{prompt:buildStepPrompt({worker:self,position:workerIndex+1,total:roster.length,next:roster[workerIndex+1] || null,
@@ -5893,6 +5964,11 @@ async function apiOwned(req, res) {
     res.on('error', cleanup);
     return;
   }
+  const ledMatch = /^\/v1\/jobs\/([^/]+)\/led\/close$/.exec(pathname);
+  if (ledMatch && req.method === 'POST') {
+    let jobId; try { jobId = decodeURIComponent(ledMatch[1]); } catch { return send(res, 400, { error: 'Invalid URL parameters.' }); }
+    const { status, ...payload } = ledClose(jobId, await readJson(req)); return send(res, status, payload);
+  }
   const roomMatch = /^\/v1\/jobs\/([^/]+)\/room(?:\/(ask|tell|inbox|read)(?:\/([^/]+))?)?$/.exec(pathname);
   if (roomMatch) {
     let jobId; try { jobId = decodeURIComponent(roomMatch[1]); } catch { return send(res, 400, { error: 'Invalid URL parameters.' }); }
@@ -5901,7 +5977,7 @@ async function apiOwned(req, res) {
     const [, , action, askId] = roomMatch;
     let result;
     if (!action && req.method === 'GET') result = { status: 200, job_id: jobId, mode: row.mode, team: roomRoster(row).map((w) => ({ id: w.id, name: w.name, type: w.type, summary: w.summary })), messages: roomMessages(jobId), spend: roomSpend(jobId) };
-    else if (action === 'ask' && req.method === 'POST' && !askId) result = roomAsk(jobId, await readJson(req));
+    else if (action === 'ask' && req.method === 'POST' && !askId) { const body = await readJson(req); result = roomAsk(jobId, workerTokenJob(req) ? (body.from === 'queen' ? { ...body, from: '' } : body) : { ...body, from: 'queen' }); }
     else if (action === 'ask' && req.method === 'GET' && askId) result = await roomAskResult(jobId, askId, Number(url.searchParams.get('wait') || 0) * 1000);
     // A note sent with the service token (the user or the Queen) comes from 'queen'.
     else if (action === 'tell' && req.method === 'POST') { const body = await readJson(req); result = roomTell(jobId, workerTokenJob(req) ? body : { ...body, from: 'queen' }); }

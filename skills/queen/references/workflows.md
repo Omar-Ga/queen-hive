@@ -163,6 +163,18 @@ that session.
   settings and context sources are ignored. Ask limits, the answer cache and
   the nesting rule are the team room's.
 
+## Queen-led jobs
+
+In `led` and `led-direct` mode the Queen acts as the user for the workers. The first worker starts with the work order and ends its turn with a report to you; the job then stays open. You reply as a user would, without reading the code:
+
+```sh
+queenctl wait <job>                          # returns when the first worker has reported (status running, awaiting_queen)
+queenctl reply <job> <worker> "<message>"    # follow up in that worker's own session; prints its answer
+queenctl close <job> [--result "<text>"] [--blocked]   # end the job (default result: the latest report)
+```
+
+A reply to a worker that has not run yet starts it (for example, send the reviewer what to look for). Use `led` when you want to be the hub (workers cannot contact each other; carry the reviewer's findings to the coder yourself) and `led-direct` when workers may also talk to each other. Workers' reports are claims: ask follow-up questions, and keep acceptance checks for what must be true regardless. Close the job when you are satisfied; an untouched job closes itself after 30 minutes (`QUEEN_LED_HOLD_TIMEOUT_MS`).
+
 ## Before-run agent
 
 One optional `before_run` agent receives the submitted work order before any

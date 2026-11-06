@@ -41,7 +41,11 @@ function usage() {
     '  queenctl workflow set <workflow> <worker> [key=value]... [--agent <agent>] [--instructions-file <f>] [--handoff-file <f>] [--ending-file <f>]\n' +
     '  queenctl workflow loop <workflow> [--from <evaluator> --to <worker>] [--max-passes <n>] [--criteria <text> | --criteria-file <f>] [--checks <f>] | --remove\n' +
     '  queenctl workflow rename <workflow> <name> | default <workflow> | delete <workflow>\n' +
-    '  queenctl workflow mode <workflow> chain|room|talkback   (room: workers talk instead of handing off; talkback: a chain whose workers pass messages and can talk)\n' +
+    '  queenctl workflow mode <workflow> chain|room|talkback|led|led-direct   (room: workers talk instead of handing off; talkback: a chain whose workers pass messages and can talk;\n' +
+    '                                                       led: the Queen relays between workers; led-direct: led, and workers may also talk to each other)\n' +
+    '  queenctl wait <job-id>                          (a Queen-led job also returns, exit 0, when its first worker has reported: status running, awaiting_queen)\n' +
+    '  queenctl reply <job-id> <worker> "<message>"   (Queen-led job: write to a worker as a user would; it answers in its own session and the answer is printed)\n' +
+    '  queenctl close <job-id> [--result "<text>" | -f <file>] [--blocked]   (Queen-led job: end it; the result defaults to the last report)\n' +
     '  queenctl room trust-codex                      (let Codex teammates get notes while they work)\n' +
     '  queenctl room tell <job-id> <teammate> "<message>"   (a note to a teammate in a running room, from queen)\n' +
     '  queenctl adapters\n' +
@@ -107,8 +111,8 @@ async function waitFor(jobId, { quiet = false } = {}) {
       previousStatus = job.status;
       previousActivity = job.activity;
     }
-    if (!TERMINAL_STATUSES.has(job.status)) await new Promise((resolve) => setTimeout(resolve, 700));
-  } while (!TERMINAL_STATUSES.has(job.status));
+    if (!TERMINAL_STATUSES.has(job.status) && !job.awaiting_queen) await new Promise((resolve) => setTimeout(resolve, 700));
+  } while (!TERMINAL_STATUSES.has(job.status) && !job.awaiting_queen);
   return job;
 }
 
@@ -331,7 +335,11 @@ try {
     const positional = args.filter((arg) => arg !== '--quiet');
     const jobId = positional[0];
     if (!jobId || jobId.startsWith('-') || positional.length !== 1 || args.length !== (quiet ? 2 : 1)) usage();
-    printFinal(await waitFor(jobId, { quiet }), { compact: quiet });
+    const waited = await waitFor(jobId, { quiet });
+    if (!TERMINAL_STATUSES.has(waited.status) && waited.awaiting_queen) {
+      // A Queen-led job paused for her: print the report and return; she answers with reply or close.
+      process.stdout.write(`${JSON.stringify({ job_id: waited.job_id, status: waited.status, awaiting_queen: waited.awaiting_queen, usage: waited.usage })}\n`);
+    } else printFinal(waited, { compact: quiet });
   } else if (command === 'status') {
     const quiet = args.includes('--quiet');
     const positional = args.filter((arg) => arg !== '--quiet');
@@ -514,6 +522,34 @@ try {
         process.stdout.write(hook ? (data.hook_output || empty) : (data.notes || ''));
       }
     } catch { process.stdout.write(empty); }
+  } else if (command === 'reply' || command === 'close') {
+    const [jobId, ...rest] = args;
+    if (!jobId || jobId.startsWith('-')) usage();
+    const flag = (names) => rest.findIndex((a) => names.includes(a));
+    if (command === 'reply') {
+      const worker = rest[0];
+      let text = rest.slice(1).join(' ');
+      const f = rest.findIndex((a) => a === '-f' || a === '--file');
+      if (f >= 0) text = await readFile(path.resolve(process.cwd(), rest[f + 1] || ''), 'utf8');
+      if (!worker || !text.trim()) throw new Error('Usage: queenctl reply <job-id> <worker> "<message>" (or -f <file>)');
+      const roomPath = `/v1/jobs/${encodeURIComponent(jobId)}/room`;
+      const started = await request(`${roomPath}/ask`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ to: worker, text: text.trim() }) });
+      process.stderr.write(`Sent to ${worker}; waiting for its reply...\n`);
+      for (;;) {
+        const state = await request(`${roomPath}/ask/${encodeURIComponent(started.ask_id)}?wait=25`, { timeoutMs: 40_000 });
+        if (state.state === 'answered') { process.stdout.write(`${state.answer}\n`); break; }
+        if (state.state === 'failed') throw new Error(state.error || `${worker} could not reply.`);
+      }
+    } else {
+      const blocked = flag(['--blocked']) >= 0;
+      const f = rest.findIndex((a) => a === '-f' || a === '--file');
+      const r = rest.findIndex((a) => a === '--result');
+      let result;
+      if (f >= 0) result = await readFile(path.resolve(process.cwd(), rest[f + 1] || ''), 'utf8');
+      else if (r >= 0) result = rest[r + 1];
+      const data = await request(`/v1/jobs/${encodeURIComponent(jobId)}/led/close`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...(result !== undefined ? { result } : {}), blocked }) });
+      process.stdout.write(`${JSON.stringify(data)}\n`);
+    }
   } else if (command === 'ask' || command === 'tell' || command === 'read' || command === 'peers' || command === 'room') {
     const jobId = command === 'room' ? args[0] : process.env.QUEEN_JOB_ID;
     if (!jobId) throw new Error(command === 'room' ? 'Usage: queenctl room <job-id>' : `queenctl ${command} works inside a team-room job (QUEEN_JOB_ID is not set).`);

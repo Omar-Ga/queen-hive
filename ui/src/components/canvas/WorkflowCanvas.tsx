@@ -40,7 +40,7 @@ const RepairLoopEdge = ({ id, sourceX, sourceY, targetX, targetY, data }: EdgePr
 };
 const edgeTypes = { repairLoop: RepairLoopEdge };
 const persistentEdges = (edges: Edge[]): WorkflowEdge[] => edges.map(toDraftEdge);
-const savedMode = (mode: unknown): WorkflowMode => (mode === 'room' || mode === 'talkback' ? mode : 'chain');
+const savedMode = (mode: unknown): WorkflowMode => (mode === 'room' || mode === 'talkback' || mode === 'led' || mode === 'led-direct' ? mode : 'chain');
 
 
 interface WorkflowCanvasProps {
@@ -814,7 +814,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     setSaveMessage(null);
     setErrorMessage(null);
 
-    const validationErr = (mode === 'room' && edges.some((edge) => (edge as Edge & WorkflowEdge).kind === 'loop') && 'A team room has no repair loop. Remove the loop connection or switch to chain mode.')
+    const validationErr = ((mode === 'room' || mode === 'led' || mode === 'led-direct') && edges.some((edge) => (edge as Edge & WorkflowEdge).kind === 'loop') && 'A team room has no repair loop. Remove the loop connection or switch to chain mode.')
       || (edges.some((edge) => (edge as Edge & WorkflowEdge).kind === 'loop') && loopEditorError) || validateChain(nodes, edges, adapterCatalog);
     if (validationErr) {
       setErrorMessage(validationErr);
@@ -1093,7 +1093,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     const sourceIndex = chainOrder.indexOf(connection.source);
     const targetIndex = chainOrder.indexOf(connection.target);
     if (sourceIndex >= 0 && targetIndex >= 0 && sourceIndex > targetIndex) {
-      if (mode === 'room') { setErrorMessage('A team room has no repair loop: teammates ask each other for fixes directly. Switch to chain mode to add one.'); return; }
+      if (mode === 'room' || mode === 'led' || mode === 'led-direct') { setErrorMessage('A team room has no repair loop: teammates ask each other for fixes directly. Switch to chain mode to add one.'); return; }
       if (edges.some((edge) => (edge as Edge & WorkflowEdge).kind === 'loop')) { setErrorMessage('Only one repair loop is supported.'); return; }
       const id = `loop-${Date.now().toString(36)}`;
       const edge = { id, source: connection.source, target: connection.target, kind: 'loop', criteria: '', max_passes: 3, acceptance_checks: [] };
@@ -1216,6 +1216,8 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
             <button type="button" role="radio" aria-checked={mode === 'chain'} className={mode === 'chain' ? 'active' : ''} title="Workers run in order and pass handoffs" onClick={() => setMode('chain')}>Chain</button>
             <button type="button" role="radio" aria-checked={mode === 'room'} className={mode === 'room' ? 'active' : ''} title="Workers talk to each other: the first worker starts, any worker can ask or tell the others, and the job ends when one completes it" onClick={() => setMode('room')}>Team room</button>
             <button type="button" role="radio" aria-checked={mode === 'talkback'} className={mode === 'talkback' ? 'active' : ''} title="Workers run in order with the repair loop, pass their final messages down the chain, and can ask or tell each other while they work" onClick={() => setMode('talkback')}>Chain + talk-back</button>
+            <button type="button" role="radio" aria-checked={mode === 'led'} className={mode === 'led' ? 'active' : ''} title="The Queen acts as the user: each worker's report goes to her, she replies to workers (like follow-up questions) and relays between them, then closes the job" onClick={() => setMode('led')}>Queen-led</button>
+            <button type="button" role="radio" aria-checked={mode === 'led-direct'} className={mode === 'led-direct' ? 'active' : ''} title="Queen-led, and the workers may also ask or tell each other directly" onClick={() => setMode('led-direct')}>Queen-led + direct</button>
           </div>
           <button type="button" className="btn-secondary" onClick={() => setLibrary('agents')}><FiPlus /> Add worker</button>
           <button type="button" className="btn-secondary" aria-expanded={!preferences.workers.collapsed} aria-controls="panel-workers" onClick={() => updatePanel('workers', { collapsed: !preferences.workers.collapsed })}><FiSidebar /> Workers</button>

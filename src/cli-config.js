@@ -274,7 +274,7 @@ export async function configCommand(command, args, { request, resolveWorkflow, r
     return print({ ok: true, ...brief(data.workflow, { defaultId: data.default_id }) });
   }
   if (action === 'mode' && rest.length === 2) {
-    if (!['chain', 'room', 'talkback'].includes(rest[1])) fail('Mode must be chain (workers run in order with handoffs), room (workers talk to each other) or talkback (workers run in order, pass final messages and can talk to each other).');
+    if (!['chain', 'room', 'talkback', 'led', 'led-direct'].includes(rest[1])) fail('Mode must be chain (workers run in order with handoffs), room (workers talk to each other), talkback (workers run in order, pass final messages and can talk to each other), led (the Queen relays between workers and replies to them like a user) or led-direct (led, and workers may also talk to each other).');
     const { workflow } = await load(rest[0]);
     const data = await request(`/v1/workflows/${enc(workflow.id)}`, json({ workflow: { id: workflow.id, mode: rest[1] }, expected_version: workflow.version }, 'PUT'));
     return print({ ok: true, ...brief(data.workflow, { defaultId: data.default_id }) });
