@@ -1,0 +1,1 @@
+{"name":"benchmark-csv-report","private":true,"type":"module","scripts":{"test":"node --test"}}

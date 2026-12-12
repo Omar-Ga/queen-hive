@@ -1,0 +1,17 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createTaskServer } from '../server.js';
+
+test('creates, lists, and cancels a persistent task', async () => {
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'queue-task-'));const file=path.join(dir,'db.json');
+ const app=await createTaskServer({storagePath:file});
+ try {
+  const r=await fetch(`${app.url}/tasks`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({title:'  Ship it  '})});
+  assert.equal(r.status,201);const task=await r.json();assert.equal(task.title,'Ship it');assert.ok(r.headers.get('location'));
+  const list=await fetch(`${app.url}/tasks`).then(x=>x.json());assert.equal(list.tasks.length,1);
+  const canceled=await fetch(`${app.url}/tasks/${task.id}/cancel`,{method:'POST'});assert.equal((await canceled.json()).status,'canceled');
+ } finally {await app.close();await fs.rm(dir,{recursive:true,force:true})}
+});
