@@ -1,5 +1,7 @@
 # Queen
 
+> **Work in progress.** This is an active work-in-progress idea — expect rough edges, breaking changes, and evolving design.
+
 Queen lets a smart AI agent lead cheaper worker models. You talk to your usual agent (Claude Code, Codex, ...); with the Queen skill installed it becomes the Queen: it plans, decides and checks, and spawns workers on fast models (Gemini Flash through Antigravity, Codex, OpenCode, Claude Code) to do the work in your project. The heavy model keeps its attention for judgement while the cheap ones do the typing.
 
 Each job is a room the Queen leads. She opens it with a work order, spawns the workers it needs with the models and skills she picks, writes to them, answers their questions, reads their reports and closes the job. How the workers are arranged is up to you: tell her to relay everything herself, to only check the result, to let the workers talk to each other, or to use a reviewer. The service enforces what she sets up. The browser app shows every job: its workers, the conversation and each worker's transcript.
